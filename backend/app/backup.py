@@ -18,11 +18,18 @@ def restore(path):
             if model.__tablename__ == 'assets':
                 for value in values:
                     value.setdefault('in_use_since', value.get('created_at'))
+                    value.setdefault('time_basis', 'timer')
+            if model.__tablename__ == 'activities':
+                for value in values:
+                    for name in ('duration_seconds', 'moving_seconds', 'elapsed_seconds'):
+                        value.setdefault(name, None)
             fields = {c.name for c in model.__table__.columns}
             if any(set(value) != fields for value in values):
                 raise ValueError('Invalid backup columns')
             # Parent components must precede children. Normal exports preserve creation order.
             if model.__tablename__ == 'components':
+                for value in values:
+                    value.setdefault('component_type', '')
                 ordered, pending, seen = [], list(values), set()
                 while pending:
                     batch = [v for v in pending if v['parent_id'] is None or v['parent_id'] in seen]

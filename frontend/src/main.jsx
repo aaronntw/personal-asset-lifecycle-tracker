@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { api, fmt, number, totals } from "./api";
 import "./styles.css";
+import { componentList } from "./components";
 
 const pages = [
   "Overview",
@@ -36,7 +37,8 @@ function App() {
     [busy, setBusy] = useState(false),
     [signed, setSigned] = useState(false),
     [ready, setReady] = useState(false),
-    [online, setOnline] = useState(navigator.onLine);
+    [online, setOnline] = useState(navigator.onLine),
+    [componentFilters, setComponentFilters] = useState({asset: "all", type: "all", status: "active", sort: "upcoming", direction: "asc"});
   async function load() {
     try {
       setData(await api("/state"));
@@ -62,9 +64,9 @@ function App() {
     setBusy(true);
     setError("");
     try {
-      await fn();
+      const result = await fn();
       setDialog(null);
-      setNotice(message);
+      setNotice(result?.sync_report ? `Imported ${result.imported} activities. ${result.sync_report.unassigned} active activities remain unassigned.` : result?.deleted_id ? "Component permanently deleted" : message);
       await load();
     } catch (e) {
       setError(e.message);
@@ -101,6 +103,7 @@ function App() {
           suggestions: [...new Set(data.assets.map((a) => a.category))].sort(),
         }),
         field("in_use_since", "In use since", "datetime-local"),
+        field("time_basis", "Garmin usage time", "select", {options: [{value:"timer",label:"Timer duration"},{value:"moving",label:"Moving time"},{value:"elapsed",label:"Elapsed time"}]}),
         field("km", "Opening odometer · km", "number", { min: 0 }),
         field("hours", "Opening runtime · hours", "number", { min: 0 }),
         field("notes", "Notes", "textarea"),
@@ -112,6 +115,7 @@ function App() {
           {
             name: v.name,
             category: v.category || "Equipment",
+            time_basis: v.time_basis || "timer",
             in_use_since: new Date(v.in_use_since).toISOString(),
             offsets: {
               ...(existing?.offsets || {}),
@@ -141,6 +145,10 @@ function App() {
           : "Add a component",
       [
         field("name", "Name"),
+        field("component_type", "Component type (optional)", "text", {
+          optional: true,
+          suggestions: [...new Set(data.components.map(c => c.component_type).filter(Boolean))].sort(),
+        }),
         field("parent_id", "Parent component", "select", {
           options: options(
             active.filter((c) => c.id !== existing?.id),
@@ -165,6 +173,7 @@ function App() {
           editing ? "PUT" : "POST",
           {
             name: v.name,
+            component_type: (v.component_type || "").trim(),
             parent_id: v.parent_id ? Number(v.parent_id) : null,
             asset_id: v.asset_id ? Number(v.asset_id) : null,
             profiles: v.profiles || profiles,
@@ -251,33 +260,42 @@ function App() {
       existing || { component_id: c?.id || "", warning_percent: 80 },
     );
   }
-  function log(c, ruleState) {
-    const action = ruleState?.action || "inspect";
+  function log(c, ruleState, initialAction) {
+    const action = initialAction || ruleState?.action || "inspect";
     form(
       action === "replace" ? "Replace " + c.name : "Log care for " + c.name,
       [
         field("action", "Action", "select", {
-          options: ruleState ? [action] : ["inspect", "replace"],
+          options: ruleState ? [action] : c.retired ? [{value: "delete", label: "Delete permanently"}] : [
+            {value: "inspect", label: "Inspection"}, {value: "replace", label: "Replacement"},
+            {value: "remove", label: "Remove from asset (keep history)"}, {value: "delete", label: "Delete permanently"}],
         }),
         field("inventory_id", "Consume spare stock", "select", {
+          showWhen: v => !["remove", "delete"].includes(v.action),
           options: options(data.inventory, true),
         }),
         field("quantity", "Quantity used", "number", {
+          showWhen: v => !["remove", "delete"].includes(v.action),
           min: 0.001,
           step: "any",
         }),
-        field("replacement_name", "Replacement component name (optional)"),
-        field("cost", "Service cost · MYR", "number", { min: 0, step: "any" }),
+        field("replacement_name", "Replacement component name (optional)", "text", {showWhen: v => v.action === "replace"}),
+        field("confirm_name", "Confirm permanent deletion: type " + c.name, "text", {
+          showWhen: v => v.action === "delete",
+          help: "Permanently deletes this component, its installations, care rules, maintenance history and notifications. Asset usage and stock records are kept. Remove from asset instead to keep component history.",
+        }),
+        field("cost", "Service cost · MYR", "number", { min: 0, step: "any", showWhen: v => !["remove", "delete"].includes(v.action) }),
         field("note", "Notes", "textarea"),
       ],
       (v) =>
         api("/components/" + c.id + "/maintenance", "POST", {
           action: v.action,
+          confirm_name: v.action === "delete" ? v.confirm_name : null,
           rule_id: ruleState?.id || null,
-          inventory_id: v.inventory_id ? Number(v.inventory_id) : null,
+          inventory_id: !["remove", "delete"].includes(v.action) && v.inventory_id ? Number(v.inventory_id) : null,
           quantity: number(v.quantity),
           replacement_name: v.replacement_name || null,
-          cost: number(v.cost),
+          cost: ["remove", "delete"].includes(v.action) ? 0 : number(v.cost),
           note: v.note || "",
         }),
       { action, quantity: 1 },
@@ -405,7 +423,7 @@ function App() {
         </nav>
         <div className="sidebar-footer">
           <span>Personal Asset Lifecycle Tracker</span>
-          <small>v0.2.3 · {data.settings.timezone}</small>
+          <small>v0.3.0 · {data.settings.timezone}</small>
           <button
             className="ghost"
             onClick={() =>
@@ -588,6 +606,9 @@ function App() {
                   </div>
                   <p>{a.notes || "No notes yet."}</p>
                   <p className="muted">In use since {date(a.in_use_since)}</p>
+                  <small>Garmin: {a.garmin.activities} activities · {fmt(a.garmin.km)} km · {fmt(a.garmin.hours)} hours ({a.time_basis} time). Opening usage is added separately.</small>
+                  {!!a.garmin.fallback_durations && <small>{a.garmin.fallback_durations} activities lack the selected duration. Resync their dates to retrieve available timer/moving/elapsed data.</small>}
+                  <button className="ghost" disabled={busy} onClick={() => run(() => api(`/assets/${a.id}/garmin/sync`, "POST"))}>Resync Garmin history from In use since</button>
                   <p className="muted">Installed components</p>
                   <div className="chips">
                     {active
@@ -602,12 +623,21 @@ function App() {
           )}
           {page === "Components" && (
             <>
-              {!active.length && (
-                <Empty text="Add your first component, then install it on an asset and set a care rule." />
-              )}
-              {data.components.map((c) => (
+              <div className="component-filters" aria-label="Component filters">
+                {[
+                  ["asset", "Assigned asset", [{value: "all", label: "All assets"}, {value: "unassigned", label: "Unassigned"}, ...options(data.assets)]],
+                  ["type", "Component type", [{value: "all", label: "All types"}, {value: "", label: "No type"}, ...[...new Set(data.components.map(c => c.component_type).filter(Boolean))].sort().map(t => ({value:t, label:t}))]],
+                  ["status", "Status", [{value:"active",label:"Active"},{value:"all",label:"All components"},{value:"retired",label:"Retired"}]],
+                  ["sort", "Sort by", [{value:"upcoming",label:"Next upcoming"},{value:"name",label:"Name"}]],
+                  ["direction", "Order", [{value:"asc",label:"Ascending"},{value:"desc",label:"Descending"}]],
+                ].map(([key, label, choices]) => <label key={key}>{label}<select value={componentFilters[key]} onChange={e => setComponentFilters({...componentFilters, [key]:e.target.value})}>{choices.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}</select></label>)}
+                <button className="ghost" onClick={() => setComponentFilters({asset:"all",type:"all",status:"active",sort:"upcoming",direction:"asc"})}>Reset</button>
+              </div>
+              <small className="component-count">{componentList(data, componentFilters).length} of {data.components.length} components · Next upcoming uses care-rule progress; ascending shows the most urgent first. No known due rule stays last.</small>
+              {!componentList(data, componentFilters).length && <Empty text="No components match these filters." />}
+              {componentList(data, componentFilters).map((c) => (
                 <section
-                  className={"panel " + (c.retired ? "retired" : "")}
+                  className={"panel component-card " + (c.retired ? "retired" : "")}
                   key={c.id}
                 >
                   <div className="section-title">
@@ -620,7 +650,7 @@ function App() {
                       </p>
                       <h2>{c.name}</h2>
                     </div>
-                    <span className="badge">{c.profiles.join(" + ")}</span>
+                    <span className="badge">{c.component_type || "No type"} · {c.profiles.join(" + ")}</span>
                   </div>
                   <div className="component-metrics">
                     {["km", "hours", "cycles", "days"].map((m) => (
@@ -646,26 +676,17 @@ function App() {
                       <button className="secondary" onClick={() => install(c)}>
                         Install / transfer
                       </button>
-                      {activeInstall(c.id) && (
-                        <button
-                          className="ghost"
-                          onClick={() =>
-                            form("Remove " + c.name, [], () =>
-                              api("/components/" + c.id + "/remove", "POST"),
-                            )
-                          }
-                        >
-                          Remove
-                        </button>
-                      )}
                       <button className="secondary" onClick={() => rule(c)}>
                         Add rule
                       </button>
                       <button className="ghost" onClick={() => log(c)}>
-                        Log inspection / replacement
+                        Log inspection / replacement / removal
                       </button>
                     </div>
                   )}
+                  {c.retired && <button className="ghost" onClick={() => log(c, null, "delete")}>Delete permanently</button>}
+                  <details className="component-rules">
+                    <summary>{data.statuses.filter(r => r.component_id === c.id).length} care rules{(() => {const states = data.statuses.filter(r => r.component_id === c.id); return states.some(r => r.state === "overdue") ? " · Overdue" : states.some(r => r.state === "due soon") ? " · Due soon" : "";})()}</summary>
                   <RuleList
                     statuses={data.statuses.filter(
                       (r) => r.component_id === c.id,
@@ -679,6 +700,7 @@ function App() {
                     }
                     empty="No care rules configured."
                   />
+                  </details>
                 </section>
               ))}
             </>
@@ -770,6 +792,12 @@ function App() {
           )}
           {page === "Activities" && (
             <>
+              <section className="panel">
+                <b>Import coverage</b>
+                <p>{data.garmin_import.active} active · {data.garmin_import.unassigned} unassigned · {data.garmin_import.missing} missing upstream · {data.garmin_import.ignored} ignored</p>
+                <div className="chips">{data.garmin_import.by_type.map(g => <span key={g.activity_type + g.profile}>{g.activity_type} / {g.profile}: {g.count} ({g.unassigned} unassigned)</span>)}</div>
+                <small>Configure each activity type separately in Integrations. Mapping changes recalculate existing activities and component usage.</small>
+              </section>
               <div className="toolbar">
                 <button
                   className="secondary"
@@ -1039,7 +1067,7 @@ function App() {
                 </div>
                 <p>
                   Mappings apply on import to activities without a manual
-                  assignment. Reimport to apply a changed mapping.
+                  assignment. Changes also update existing activities without a manual assignment.
                 </p>
                 {data.mappings.map((m) => (
                   <p key={m.id}>
@@ -1343,14 +1371,14 @@ function FormDialog({
             const dates = Object.fromEntries(
               fields
                 .filter(
-                  (f) => f.type === "datetime-local" || f.type === "password",
+                  (f) => ["datetime-local", "date", "password"].includes(f.type),
                 )
                 .map((f) => [f.name, submitted.get(f.name)]),
             );
             onSubmit({ ...value, ...dates });
           }}
         >
-          {fields.map((f) => (
+          {fields.filter(f => !f.showWhen || f.showWhen(value)).map((f) => (
             <label key={f.name}>
               {f.label}
               {f.type === "profiles" ? (
@@ -1479,7 +1507,7 @@ function FormDialog({
             </p>
           )}
           <div className="actions">
-            <button disabled={busy}>{busy ? "Saving…" : submitLabel}</button>
+            <button disabled={busy}>{busy ? "Saving…" : value.action === "delete" ? "Delete permanently" : value.action === "remove" ? "Remove from asset" : submitLabel}</button>
             <button
               type="button"
               className="ghost"

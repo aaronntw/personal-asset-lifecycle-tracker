@@ -1,6 +1,6 @@
 # Personal Asset Lifecycle Tracker
 
-Self-hosted React/Vite PWA + FastAPI + SQLAlchemy application for assets, physical components, maintenance and spare stock. Version **0.2.3**. PostgreSQL and SQLite use the same Alembic schema. Default timezone: `Asia/Kuala_Lumpur`; costs: MYR.
+Self-hosted React/Vite PWA + FastAPI + SQLAlchemy application for assets, physical components, maintenance and spare stock. Version **0.3.0**. PostgreSQL and SQLite use the same Alembic schema. Default timezone: `Asia/Kuala_Lumpur`; costs: MYR.
 
 ## Implemented
 
@@ -157,7 +157,7 @@ The application source is maintained at [aaronntw/personal-asset-lifecycle-track
 
 ## Validation limits and remaining scope
 
-See `docs/VALIDATION.md` for the observed checks and blockers. This is an initial implementation, not a live deployment. Garmin, HA, PostgreSQL, Docker/TrueNAS and GHCR require environment-backed validation. General sensor stale alerts, credential-expiry notifications, receipt attachments, Strava, InfluxDB, predictive maintenance, multi-user accounts, offline writes and PWA push are not implemented. The current deployment is single-instance; query aggregation scans usage records and should be profiled before very large imports. Asset/component deletion is intentionally absent to preserve histories; activity exclusion and component retirement cover normal lifecycle operations.
+See `docs/VALIDATION.md` for the observed checks and blockers. This is an initial implementation, not a live deployment. Garmin, HA, PostgreSQL, Docker/TrueNAS and GHCR require environment-backed validation. General sensor stale alerts, credential-expiry notifications, receipt attachments, Strava, InfluxDB, predictive maintenance, multi-user accounts, offline writes and PWA push are not implemented. The current deployment is single-instance; query aggregation scans usage records and should be profiled before very large imports. Component removal preserves installation and maintenance history. Permanent component deletion is available in the care log after exact-name confirmation; it erases that component’s installations, rules, maintenance and notifications. Detach/delete child components first. Asset usage and stock ledgers are retained. Asset deletion is not implemented.
 
 ## Missing Garmin configuration controls
 

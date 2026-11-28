@@ -71,8 +71,10 @@ class GarminClient:
 
     def fetch(self, start_date, end_date, api_key=None):
         rows = []
+        seen = set()
+        offset = 0
         for page in range(1000):
-            params = dict(start=page * 99, limit=99, startDate=start_date, endDate=end_date,
+            params = dict(start=offset, limit=99, startDate=start_date, endDate=end_date,
                           sortOrder='asc', excludeChildren='true')
             response = self.client.get(ACTIVITIES_PATH, params=params,
                                        headers={'Authorization': 'Bearer ' + self.access_token(api_key)})
@@ -84,10 +86,17 @@ class GarminClient:
             batch = response.json()
             if not isinstance(batch, list):
                 raise GarminError('Unexpected Garmin activity response')
-            rows.extend(batch)
-            if len(batch) < 99:
+            if not batch:
                 return rows
-        raise GarminError('Import exceeded 99,000 activities; use smaller date windows')
+            ids = [str(row.get('activityId')) for row in batch if isinstance(row, dict)]
+            if len(ids) != len(batch) or 'None' in ids or len(set(ids)) != len(ids) or seen.intersection(ids):
+                raise GarminError('Garmin returned repeated or invalid activity pages; no reconciliation was applied. Retry the date range.')
+            seen.update(ids)
+            rows.extend(batch)
+            # Some servers cap pages below the requested limit. Continue until
+            # an empty page, advancing by the actual number of returned rows.
+            offset += len(batch)
+        raise GarminError('Import reached the page safety limit; use smaller date windows')
 
 
 def import_rows(db, rows):
@@ -114,11 +123,52 @@ def import_rows(db, rows):
         activity.local_date = datetime.strptime(row.startTimeLocal, '%Y-%m-%d %H:%M:%S').date().isoformat() if row.startTimeLocal else None
         activity.missing = False
         activity.distance = row.distance / 1000
-        activity.hours = (row.movingDuration if row.movingDuration is not None else row.duration) / 3600
+        activity.duration_seconds = row.duration
+        activity.moving_seconds = row.movingDuration
+        activity.elapsed_seconds = row.elapsedDuration
+        seconds = row.duration if row.duration is not None else row.movingDuration
+        activity.hours = (seconds if seconds is not None else 0) / 3600
         db.add(activity)
         db.flush()
     db.flush()
     return len(parsed)
+
+
+def apply_mappings(db, activity_type=None, profile=None):
+    mappings = {(m.activity_type, m.profile): m.asset_id for m in db.scalars(select(Mapping))}
+    query = select(Activity).where(Activity.assigned == False)
+    if activity_type is not None:
+        query = query.where(Activity.activity_type == activity_type, Activity.profile == profile)
+    changed = 0
+    for activity in db.scalars(query):
+        target = mappings.get((activity.activity_type, activity.profile))
+        if target == activity.asset_id:
+            continue
+        if target and not activity.ignored and db.scalar(select(Reading.id).where(
+                Reading.asset_id == target, Reading.mode != 'gauge', Reading.metric.in_(['km', 'hours', 'cycles']))):
+            raise ValueError('Mapped asset already uses sensor usage; mapping changes were not saved')
+        activity.asset_id = target
+        changed += 1
+    db.flush()
+    return changed
+
+
+def import_coverage(db):
+    activities = list(db.scalars(select(Activity)))
+    active = [a for a in activities if not a.ignored and not a.missing]
+    types = {}
+    for a in active:
+        key = (a.activity_type, a.profile)
+        group = types.setdefault(key, {'activity_type':a.activity_type, 'profile':a.profile, 'count':0, 'unassigned':0})
+        group['count'] += 1
+        group['unassigned'] += int(a.asset_id is None)
+    return {'total':len(activities), 'active':len(active),
+            'assigned':sum(a.asset_id is not None for a in active),
+            'unassigned':sum(a.asset_id is None for a in active),
+            'ignored':sum(bool(a.ignored) for a in activities),
+            'missing':sum(bool(a.missing) for a in activities),
+            'legacy_durations':sum(a.duration_seconds is None and a.moving_seconds is None and a.elapsed_seconds is None for a in active),
+            'by_type':sorted(types.values(), key=lambda g:(g['activity_type'],g['profile']))}
 
 
 def reconcile(db, rows, start_date, end_date):

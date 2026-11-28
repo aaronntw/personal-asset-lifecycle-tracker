@@ -16,6 +16,7 @@ class Asset(Base):
     created_at = Column(String(40), default=now, nullable=False)
     notes = Column(String(4000), default='', nullable=False)
     in_use_since = Column(String(40), nullable=False, server_default='')
+    time_basis = Column(String(20), default='timer', nullable=False, server_default='timer')
 
 
 class IntegrationCredential(Base):
@@ -31,6 +32,7 @@ class Component(Base):
     __tablename__ = 'components'
     id = Column(Integer, primary_key=True)
     name = Column(String(200), nullable=False)
+    component_type = Column(String(80), default='', nullable=False, server_default='')
     parent_id = Column(Integer, ForeignKey('components.id'), nullable=True)
     profiles = Column(JSON, default=lambda: ['outdoor', 'indoor', 'manual'], nullable=False)
     offsets = Column(JSON, default=dict, nullable=False)
@@ -120,6 +122,9 @@ class Activity(Base):
     ignored = Column(Boolean, default=False, nullable=False)
     missing = Column(Boolean, default=False, nullable=False)
     local_date = Column(String(10), nullable=True)
+    duration_seconds = Column(Float, nullable=True)
+    moving_seconds = Column(Float, nullable=True)
+    elapsed_seconds = Column(Float, nullable=True)
 
 
 class Mapping(Base):

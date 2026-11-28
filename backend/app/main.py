@@ -1,6 +1,7 @@
 import os
 from contextlib import asynccontextmanager
 from datetime import date, datetime, timezone
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from fastapi import FastAPI, Depends, HTTPException, Request, Response, Query
 from fastapi.responses import JSONResponse
 from fastapi.exceptions import RequestValidationError
@@ -12,8 +13,8 @@ from .database import Session, session
 from .models import (Asset, Component, Installation, Rule, Inventory, StockMove, Maintenance,
                      Reading, Activity, Mapping, Notification, JobState, IntegrationCredential, TABLES, now)
 from .security import authenticated, ingest_authenticated, check_origin, login_allowed, signer
-from .lifecycle import asset_metrics, component_metrics, rule_status
-from .garmin import client, import_rows, reconcile, GarminError
+from .lifecycle import asset_metrics, component_metrics, rule_status, garmin_totals
+from .garmin import client, import_rows, reconcile, GarminError, apply_mappings, import_coverage
 from .notifications import evaluate
 from .credentials import garmin_key, garmin_status, cipher, fingerprint
 from .access_logging import configure_access_logs
@@ -33,7 +34,7 @@ async def lifespan(app):
         scheduler.shutdown(wait=False)
 
 
-app = FastAPI(title='Personal Asset Lifecycle Tracker', version='0.2.3', lifespan=lifespan,
+app = FastAPI(title='Personal Asset Lifecycle Tracker', version='0.3.0', lifespan=lifespan,
               docs_url=None, redoc_url=None, openapi_url=None)
 
 
@@ -87,7 +88,7 @@ def lock(db, model, id):
 @app.get('/api/health')
 def health(db: DBSession = Depends(session)):
     db.execute(text('SELECT 1'))
-    return {'status': 'ok', 'version': os.getenv('APP_VERSION', '0.2.3')}
+    return {'status': 'ok', 'version': os.getenv('APP_VERSION', '0.3.0')}
 
 
 @app.post('/api/auth/login')
@@ -107,13 +108,13 @@ def logout(response: Response):
 
 @app.get('/api/state', dependencies=[Depends(authenticated)])
 def state(db: DBSession = Depends(session)):
-    assets = [{**row(a), 'metrics': asset_metrics(db, a)} for a in db.scalars(select(Asset).order_by(Asset.id))]
+    assets = [{**row(a), 'metrics': asset_metrics(db, a), 'garmin':garmin_totals(db,a)} for a in db.scalars(select(Asset).order_by(Asset.id))]
     components = []
     for c in db.scalars(select(Component).order_by(Component.id)):
         active = db.scalar(select(Installation).where(Installation.component_id == c.id, Installation.ended_at == None))
         components.append({**row(c), 'in_use_since': active.started_at if active else c.created_at,
                            'metrics': component_metrics(db, c)})
-    return dict(assets=assets, components=components,
+    return dict(assets=assets, components=components, garmin_import=import_coverage(db),
                 **{m.__tablename__: [row(x) for x in db.scalars(select(m))] for m in
                    [Installation, Rule, Inventory, StockMove, Maintenance, Mapping, Notification, JobState]},
                 activities=[row(x) for x in db.scalars(select(Activity).order_by(Activity.occurred_at.desc()).limit(1000))],
@@ -337,8 +338,31 @@ def adjust_stock(id: int, body: s.StockInput, db: DBSession = Depends(session)):
 @app.post('/api/components/{id}/maintenance', dependencies=[Depends(authenticated)])
 def maintenance(id: int, body: s.MaintenanceInput, db: DBSession = Depends(session)):
     component = lock(db, Component, id)
+    if body.action == 'delete':
+        if body.confirm_name != component.name:
+            raise HTTPException(422, 'Type the component name exactly to confirm permanent deletion')
+        if body.rule_id or body.inventory_id or body.cost:
+            raise HTTPException(422, 'Deletion cannot consume stock, reset a rule or record a cost')
+        if db.scalar(select(Component.id).where(Component.parent_id == id)):
+            raise HTTPException(409, 'Detach or delete child components first, including retired children')
+        # Delete in dependency order on both SQLite and PostgreSQL. Asset usage
+        # and stock movements belong to separate ledgers and remain untouched.
+        for notification in db.scalars(select(Notification)):
+            if notification.payload.get('component_id') == id:
+                db.delete(notification)
+        for model in (Maintenance, Installation, Rule):
+            for item in db.scalars(select(model).where(model.component_id == id)):
+                db.delete(item)
+            db.flush()
+        db.delete(component)
+        db.commit()
+        return {'deleted_id': id}
     if component.retired:
         raise HTTPException(409, 'Component is already retired')
+    if body.action == 'remove':
+        if body.rule_id or body.inventory_id or body.cost:
+            raise HTTPException(422, 'Removal cannot consume stock, reset a rule or record a cost')
+        end_installations(db, id)
     if body.rule_id:
         rule = get(db, Rule, body.rule_id)
         if rule.component_id != id or rule.action != body.action:
@@ -356,7 +380,7 @@ def maintenance(id: int, body: s.MaintenanceInput, db: DBSession = Depends(sessi
             raise HTTPException(409, 'Replace or detach child components first')
         active = db.scalar(select(Installation).where(Installation.component_id == id, Installation.ended_at == None))
         component.retired = True
-        fresh = Component(name=body.replacement_name or component.name, parent_id=component.parent_id,
+        fresh = Component(name=body.replacement_name or component.name, component_type=component.component_type, parent_id=component.parent_id,
                           profiles=component.profiles, offsets={}, created_at=event.created_at)
         db.add(fresh)
         db.flush()
@@ -415,7 +439,26 @@ def mapping(body: s.MappingInput, db: DBSession = Depends(session)):
         obj.asset_id = body.asset_id
     else:
         obj = Mapping(**body.model_dump())
-    return save(db, obj)
+    db.add(obj)
+    db.flush()
+    try:
+        updated = apply_mappings(db, body.activity_type, body.profile)
+    except ValueError as error:
+        raise HTTPException(409, str(error)) from None
+    evaluate(db)
+    db.commit()
+    return {**row(obj), 'updated_activities':updated}
+
+
+@app.post('/api/mappings/apply', dependencies=[Depends(authenticated)])
+def remap_activities(db: DBSession = Depends(session)):
+    try:
+        updated = apply_mappings(db)
+    except ValueError as error:
+        raise HTTPException(409, str(error)) from None
+    evaluate(db)
+    db.commit()
+    return {'updated_activities':updated}
 
 
 @app.put('/api/activities/{id}', dependencies=[Depends(authenticated)])
@@ -439,6 +482,7 @@ def manual_import(rows: list[dict], db: DBSession = Depends(session)):
         count = import_rows(db, rows)
     except ValueError as e:
         raise HTTPException(422, 'Invalid activity import: ' + str(e)[:200])
+    evaluate(db)
     db.commit()
     return {'imported': count}
 
@@ -478,6 +522,10 @@ def remove_garmin_credentials(db: DBSession = Depends(session)):
 
 @app.post('/api/garmin/sync', dependencies=[Depends(authenticated)])
 def sync(start_date: date, end_date: date, db: DBSession = Depends(session)):
+    return sync_range(db,start_date,end_date)
+
+
+def sync_range(db, start_date, end_date):
     if start_date > end_date:
         raise HTTPException(422, 'Start date must precede end date')
     try:
@@ -490,8 +538,22 @@ def sync(start_date: date, end_date: date, db: DBSession = Depends(session)):
     state = db.get(JobState, 'garmin') or JobState(name='garmin')
     state.last_success, state.last_error = now(), ''
     db.add(state)
+    evaluate(db)
     db.commit()
-    return {'imported': count}
+    return {'imported': count, 'sync_report':{**import_coverage(db), 'start_date':start_date.isoformat(),
+                                            'end_date':end_date.isoformat(), 'imported':count}}
+
+
+@app.post('/api/assets/{id}/garmin/sync', dependencies=[Depends(authenticated)])
+def sync_asset_history(id: int, db: DBSession = Depends(session)):
+    asset = get(db,Asset,id)
+    try:
+        zone = ZoneInfo(os.getenv('TZ','Asia/Kuala_Lumpur'))
+    except ZoneInfoNotFoundError:
+        raise HTTPException(422,'Set a valid application timezone before syncing') from None
+    start = datetime.fromisoformat(asset.in_use_since).astimezone(zone).date()
+    end = datetime.now(zone).date()
+    return sync_range(db,start,end)
 
 
 @app.post('/api/notifications/evaluate', dependencies=[Depends(authenticated)])

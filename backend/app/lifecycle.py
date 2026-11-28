@@ -7,11 +7,35 @@ def dt(value):
     return datetime.fromisoformat(value)
 
 
+def activity_hours(activity, basis='timer'):
+    fields = {'timer':'duration_seconds', 'moving':'moving_seconds', 'elapsed':'elapsed_seconds'}
+    seconds = getattr(activity, fields[basis])
+    if seconds is None:
+        seconds = activity.duration_seconds if activity.duration_seconds is not None else activity.moving_seconds
+    return seconds / 3600 if seconds is not None else activity.hours
+
+
+def garmin_totals(db, asset):
+    rows = list(db.scalars(select(Activity).where(Activity.asset_id == asset.id)))
+    active = [a for a in rows if not a.ignored and not a.missing]
+    return {'activities':len(active), 'km':sum(a.distance for a in active),
+            'hours':sum(activity_hours(a,asset.time_basis) for a in active),
+            'timer_hours':sum(a.duration_seconds or 0 for a in active)/3600,
+            'moving_hours':sum(a.moving_seconds or 0 for a in active)/3600,
+            'elapsed_hours':sum(a.elapsed_seconds or 0 for a in active)/3600,
+            'time_basis':asset.time_basis,
+            'fallback_durations':sum(getattr(a, {'timer':'duration_seconds','moving':'moving_seconds','elapsed':'elapsed_seconds'}[asset.time_basis]) is None for a in active),
+            'ignored':sum(bool(a.ignored) for a in rows), 'missing':sum(bool(a.missing) for a in rows),
+            'first_activity':min((a.occurred_at for a in active),default=None),
+            'last_activity':max((a.occurred_at for a in active),default=None)}
+
+
 def usage_events(db, asset_id):
     """Canonical usage ledger. Activity corrections/reassignments are reflected on every read."""
     events = []
+    asset = db.get(Asset, asset_id)
     for a in db.scalars(select(Activity).where(Activity.asset_id == asset_id, Activity.ignored == False, Activity.missing == False)):
-        for metric, value in [('km', a.distance), ('hours', a.hours), ('cycles', 1)]:
+        for metric, value in [('km', a.distance), ('hours', activity_hours(a, asset.time_basis)), ('cycles', 1)]:
             events.append((a.occurred_at, a.profile, metric, value))
     counters = {}
     for r in db.scalars(select(Reading).where(Reading.asset_id == asset_id).order_by(Reading.occurred_at, Reading.id)):
@@ -40,7 +64,7 @@ def component_metrics(db, component, until=None):
     for install in db.scalars(select(Installation).where(Installation.component_id == component.id)):
         end = min(install.ended_at or until, until)
         for at, profile, metric, value in usage_events(db, install.asset_id):
-            if install.started_at <= at < end and profile in component.profiles:
+            if dt(install.started_at) <= dt(at) < dt(end) and profile in component.profiles:
                 result[metric] = result.get(metric, 0) + value
     result['days'] = max(0, (dt(until) - dt(component.created_at)).total_seconds() / 86400)
     return result

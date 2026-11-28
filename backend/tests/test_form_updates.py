@@ -173,6 +173,8 @@ def test_upgrade_preserves_asset_dates(client):
     command.upgrade(cfg,'head')
     with Session() as db:
         assert db.scalar(select(Asset)).in_use_since == OLD
+        assert db.scalar(select(Asset)).time_basis == 'timer'
+        assert db.scalar(select(Component)).component_type == ''
         assert db.scalar(select(Installation)).asset_id == asset_id
 
 

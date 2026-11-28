@@ -23,6 +23,7 @@ class AssetInput(Input):
     offsets: dict[str, float] = Field(default_factory=dict)
     notes: str = Field(default='', max_length=4000)
     in_use_since: str
+    time_basis: Literal['timer', 'moving', 'elapsed'] = 'timer'
     _in_use_since = field_validator('in_use_since')(timestamp)
 
     @field_validator('offsets')
@@ -36,6 +37,7 @@ class AssetInput(Input):
 
 class ComponentInput(Input):
     name: str = Field(min_length=1, max_length=200)
+    component_type: str = Field(default='', max_length=80)
     parent_id: int | None = None
     profiles: list[Profile] = Field(default_factory=lambda: ['outdoor', 'indoor', 'manual'])
     offsets: dict[str, float] = Field(default_factory=dict)
@@ -88,7 +90,8 @@ class StockInput(Input):
 
 class MaintenanceInput(Input):
     rule_id: int | None = None
-    action: Literal['service', 'replace', 'inspect']
+    action: Literal['service', 'replace', 'inspect', 'remove', 'delete']
+    confirm_name: str | None = Field(default=None, max_length=200)
     note: str = Field(default='', max_length=4000)
     cost: float = Field(default=0, ge=0)
     inventory_id: int | None = None
@@ -136,7 +139,8 @@ class GarminRow(Input):
     startTimeLocal: str | None = None
     activityType: dict
     distance: float = Field(default=0, ge=0)
-    duration: float = Field(default=0, ge=0)
+    duration: float | None = Field(default=None, ge=0)
     movingDuration: float | None = Field(default=None, ge=0)
+    elapsedDuration: float | None = Field(default=None, ge=0)
 
     model_config = ConfigDict(extra='ignore', allow_inf_nan=False)
