@@ -21,7 +21,9 @@ jobs:
           POSTGRES_USER: lifecycle_test
           POSTGRES_PASSWORD: ci-only-password
         ports: ['5432:5432']
-        options: --health-cmd 'pg_isready -U lifecycle_test' --health-interval 5s --health-timeout 5s --health-retries 12
+        options: >-
+          --health-cmd "pg_isready -U lifecycle_test"
+          --health-interval 5s --health-timeout 5s --health-retries 12
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
