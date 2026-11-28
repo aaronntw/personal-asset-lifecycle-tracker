@@ -9,6 +9,7 @@ from backend.app.models import Asset, Component, Installation, IntegrationCreden
 from backend.app.credentials import garmin_key, cipher
 from backend.app.garmin import client as garmin_client, GarminClient, TOKEN_PATH
 from backend.app.backup import restore
+from backend.tests.garmin_fixtures import TOKEN
 
 OLD = '2020-01-01T00:00:00+00:00'
 
@@ -25,7 +26,7 @@ def mock_auth(monkeypatch, status=200):
         requests.append(request)
         assert request.url.host == 'personal.connectapi.garmin.com'
         assert request.url.path == TOKEN_PATH
-        return httpx.Response(status, json={'access_token':'fixture-access-token','expires_in':86400})
+        return httpx.Response(status, text=TOKEN, headers={'Content-Type':'text/plain'})
     monkeypatch.setattr(garmin_client, 'client', httpx.Client(base_url='https://personal.connectapi.garmin.com', transport=httpx.MockTransport(handle)))
     return requests
 
@@ -90,7 +91,7 @@ def test_garmin_saved_key_encrypted_verified_and_not_exported(client, monkeypatc
         assert garmin_key(db) == key
     for url in ('/api/state','/api/export'):
         public = client.get(url).text
-        assert key not in public and 'fixture-access-token' not in public
+        assert key not in public and TOKEN not in public
         assert 'encrypted_value' not in public
     assert client.post('/api/garmin/credentials', json={}).status_code == 200
     assert len(requests) == 2  # Re-authentication bypasses a cached token.
@@ -125,7 +126,7 @@ def test_garmin_key_rotation_invalidates_token_cache():
     requests = []
     def handle(request):
         requests.append(request)
-        return httpx.Response(200,json={'access_token':'token','expires_in':86400})
+        return httpx.Response(200,text=TOKEN)
     gc = GarminClient(httpx.MockTransport(handle))
     gc.access_token('first')
     gc.access_token('first')

@@ -30,7 +30,7 @@ The test client emits one Starlette deprecation warning for `httpx`; it does not
 
 Read Garmin's public Personal API introduction, FAQ and embedded official Swagger schema over the network. Saved the contract data in `garmin-contract.json`. The implemented network requests use only `personal.connectapi.garmin.com` and the documented token/activity-search paths. No undocumented gear endpoint or unofficial Garmin library is used.
 
-The token endpoint and API-key header are verified publicly. The exact token response field shape (`access_token`, optional `expires_in`) has **not** been verified against a real key. The adapter rejects an unexpected shape rather than guessing another endpoint. A real account is also needed to confirm permissions, rate limits, activity subtype coverage, and historical-window behavior.
+The token endpoint and API-key header are verified publicly. The initial implementation assumed a JSON token response; that assumption was corrected in v0.2.2 after inspecting Garmin’s official reference client. The endpoint returns a plain-text JWT with an exp claim. A real key has still not been used for live testing. A real account is also needed to confirm permissions, rate limits, activity subtype coverage, and historical-window behavior.
 
 ## Blockers and checks not performed
 

@@ -3,6 +3,9 @@ import os
 import time
 import hashlib
 import threading
+import base64
+import json
+import math
 from datetime import datetime, timezone
 import httpx
 from pydantic import ValidationError
@@ -40,19 +43,27 @@ class GarminClient:
         if not key:
             raise GarminError('GARMIN_API_KEY is not configured')
         try:
-            response = self.client.post(TOKEN_PATH, headers={'Authorization': 'ApiKey ' + key})
+            response = self.client.post(TOKEN_PATH, headers={'Authorization': 'ApiKey ' + key, 'Accept': '*/*'})
         except httpx.HTTPError:
             raise GarminError('Could not reach Garmin; check network access and try again') from None
         if response.status_code != 200:
             raise GarminError(f'Garmin token request failed (HTTP {response.status_code}); check key and expiry')
+        token = response.text.strip()
         try:
-            body = response.json()
-            token = body.get('access_token')
-            lifetime = min(float(body.get('expires_in', 86400)), 86400)
-        except (ValueError, AttributeError, TypeError):
-            raise GarminError('Unexpected Garmin token response') from None
-        if not isinstance(token, str) or not token or lifetime <= 0:
-            raise GarminError('Garmin token response has no access_token; verify official token response schema')
+            parts = token.split('.')
+            if len(parts) != 3 or not all(parts) or not token.isascii() or any(c.isspace() for c in token):
+                raise ValueError('Invalid token format')
+            payload = base64.b64decode(parts[1] + '=' * (-len(parts[1]) % 4), altchars=b'-_', validate=True)
+            expiration = json.loads(payload)['exp']
+            if isinstance(expiration, bool) or not isinstance(expiration, (float, int)) or not math.isfinite(expiration):
+                raise ValueError('Invalid expiration')
+            lifetime = min(expiration - time.time(), 86400)
+        except (ValueError, KeyError, TypeError, OverflowError):
+            raise GarminError('Garmin did not return a valid plain-text access token') from None
+        if lifetime <= 0:
+            raise GarminError('Garmin returned an expired token; check the server clock and API key')
+        # The token comes directly from Garmin over HTTPS. The unverified exp
+        # claim is used only to schedule renewal, never as a local login proof.
         self.token = token
         self.key_fingerprint = fingerprint
         self.expires = time.monotonic() + max(0, lifetime - min(300, lifetime / 10))

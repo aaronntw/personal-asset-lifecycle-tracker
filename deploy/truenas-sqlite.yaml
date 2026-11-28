@@ -1,6 +1,7 @@
 services:
   lifecycle:
     image: ghcr.io/aaronntw/personal-asset-lifecycle-tracker:latest
+    pull_policy: always
     ports: ['4887:80']
     restart: unless-stopped
     environment:

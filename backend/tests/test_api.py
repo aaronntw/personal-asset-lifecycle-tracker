@@ -8,6 +8,7 @@ from backend.app.models import Notification, Rule, Asset, Component, Activity
 from backend.app.garmin import GarminClient, TOKEN_PATH, ACTIVITIES_PATH
 from backend.app.notifications import evaluate, deliver
 from backend.app.backup import restore
+from backend.tests.garmin_fixtures import TOKEN
 
 OLD = '2020-01-01T00:00:00+00:00'
 
@@ -138,11 +139,11 @@ def test_garmin_official_host_pagination_token_cache_and_401(monkeypatch):
         assert request.url.host=='personal.connectapi.garmin.com'
         if request.url.path==TOKEN_PATH:
             assert request.headers['Authorization']=='ApiKey fixture-only'
-            return httpx.Response(200,json={'access_token':'test-access','expires_in':86400})
+            return httpx.Response(200,text=TOKEN,headers={'Content-Type':'text/plain'})
         assert request.url.path==ACTIVITIES_PATH
         if len(calls)==2:
             return httpx.Response(401)
-        assert request.headers['Authorization']=='Bearer test-access'
+        assert request.headers['Authorization']=='Bearer ' + TOKEN
         start=int(request.url.params['start'])
         return httpx.Response(200,json=[activity(i) for i in range(99)] if start==0 else [])
     gc=GarminClient(httpx.MockTransport(handler))

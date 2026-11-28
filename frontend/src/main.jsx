@@ -411,7 +411,7 @@ function App() {
         </nav>
         <div className="sidebar-footer">
           <span>Personal Asset Lifecycle Tracker</span>
-          <small>v0.2.1 · {data.settings.timezone}</small>
+          <small>v0.2.2 · {data.settings.timezone}</small>
           <button
             className="ghost"
             onClick={() =>
@@ -1344,11 +1344,11 @@ function FormDialog({
           onSubmit={(e) => {
             e.preventDefault();
             const submitted = new FormData(e.currentTarget);
-            // Native date pickers can commit their value on blur. Read the
-            // actual date controls at submit rather than an earlier render.
+            // Native date pickers and password managers may update controls
+            // without a React change event. Read their current submitted values.
             const dates = Object.fromEntries(
               fields
-                .filter((f) => f.type === "datetime-local")
+                .filter((f) => f.type === "datetime-local" || f.type === "password")
                 .map((f) => [f.name, submitted.get(f.name)]),
             );
             onSubmit({ ...value, ...dates });

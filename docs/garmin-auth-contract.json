@@ -1,0 +1,11 @@
+{
+  "source": "https://github.com/garmin/connect-personal-api-python/blob/958ef5883ba3b74f1b27a5c00dafc4e96351e723/src/garmin_personal_api/auth.py",
+  "verified_on": "2026-11-29",
+  "request": {
+    "method": "POST",
+    "url": "https://personal.connectapi.garmin.com/personalapitoken-service/personal-api/personal-api-key/token",
+    "headers": {"Authorization": "ApiKey <personal-key>", "Accept": "*/*"}
+  },
+  "response": {"body": "plain-text JWT", "cache_expiration": "JWT exp claim; read only to schedule renewal"},
+  "note": "Verified against Garmin's official reference client; this is not a live credential-backed test."
+}
