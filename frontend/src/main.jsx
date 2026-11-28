@@ -13,6 +13,12 @@ const pages = [
   "History",
 ];
 const metrics = ["km", "hours", "days", "cycles", "quantity", "condition"];
+const localDateTime = (value) => {
+  const d = new Date(value);
+  return new Date(d.getTime() - d.getTimezoneOffset() * 60000)
+    .toISOString()
+    .slice(0, 16);
+};
 const profiles = ["outdoor", "indoor", "manual"];
 const field = (name, label, type = "text", extra = {}) => ({
   name,
@@ -67,9 +73,9 @@ function App() {
       setBusy(false);
     }
   }
-  function form(title, fields, submit, values = {}) {
+  function form(title, fields, submit, values = {}, submitLabel = "Save") {
     setError("");
-    setDialog({ title, fields, submit, values });
+    setDialog({ title, fields, submit, values, submitLabel });
   }
   const options = (rows, includeEmpty = false) => [
     ...(includeEmpty ? [{ value: "", label: "Unassigned" }] : []),
@@ -91,7 +97,10 @@ function App() {
       existing ? "Edit asset" : "Add an asset",
       [
         field("name", "Name"),
-        field("category", "Category"),
+        field("category", "Category", "text", {
+          suggestions: [...new Set(data.assets.map((a) => a.category))].sort(),
+        }),
+        field("in_use_since", "In use since", "datetime-local"),
         field("km", "Opening odometer · km", "number", { min: 0 }),
         field("hours", "Opening runtime · hours", "number", { min: 0 }),
         field("notes", "Notes", "textarea"),
@@ -103,6 +112,7 @@ function App() {
           {
             name: v.name,
             category: v.category || "Equipment",
+            in_use_since: new Date(v.in_use_since).toISOString(),
             offsets: {
               ...(existing?.offsets || {}),
               km: number(v.km),
@@ -116,13 +126,19 @@ function App() {
             ...existing,
             km: existing.offsets.km,
             hours: existing.offsets.hours,
+            in_use_since: localDateTime(existing.in_use_since),
           }
         : {},
     );
   }
-  function addComponent(existing) {
+  function addComponent(existing, duplicate = false) {
+    const editing = !!existing && !duplicate;
     form(
-      existing ? "Edit component" : "Add a component",
+      duplicate
+        ? "Duplicate component"
+        : editing
+          ? "Edit component"
+          : "Add a component",
       [
         field("name", "Name"),
         field("parent_id", "Parent component", "select", {
@@ -131,6 +147,22 @@ function App() {
             true,
           ),
         }),
+        field("asset_id", "Asset (optional)", "select", {
+          options: options(data.assets, true),
+          inheritedDates: Object.fromEntries(
+            data.assets.map((a) => [a.id, localDateTime(a.in_use_since)]),
+          ),
+          help: "Defaults In use since to the selected asset’s date unless you edit it.",
+        }),
+        field(
+          "installed_at",
+          "Installation date/time (optional)",
+          "datetime-local",
+          {
+            optional: true,
+            help: "Leave blank to use In use since for the first installation, or now for a transfer.",
+          },
+        ),
         field("profiles", "Usage profiles", "profiles"),
         field("km", "Prior component usage · km", "number", { min: 0 }),
         field("hours", "Prior component usage · hours", "number", { min: 0 }),
@@ -138,13 +170,21 @@ function App() {
       ],
       (v) =>
         api(
-          "/components" + (existing ? "/" + existing.id : ""),
-          existing ? "PUT" : "POST",
+          "/components" + (editing ? "/" + existing.id : ""),
+          editing ? "PUT" : "POST",
           {
             name: v.name,
             parent_id: v.parent_id ? Number(v.parent_id) : null,
+            asset_id: v.asset_id ? Number(v.asset_id) : null,
+            installed_at: v.installed_at
+              ? new Date(v.installed_at).toISOString()
+              : null,
             profiles: v.profiles || profiles,
-            offsets: { ...(existing?.offsets || {}), km: number(v.km), hours: number(v.hours) },
+            offsets: {
+              ...(existing?.offsets || {}),
+              km: number(v.km),
+              hours: number(v.hours),
+            },
             created_at: new Date(v.created_at).toISOString(),
           },
         ),
@@ -153,14 +193,12 @@ function App() {
             ...existing,
             km: existing.offsets.km,
             hours: existing.offsets.hours,
-            created_at: new Date(
-              new Date(existing.created_at).getTime() -
-                new Date(existing.created_at).getTimezoneOffset() * 60000,
-            )
-              .toISOString()
-              .slice(0, 16),
+            name: duplicate ? existing.name + " (copy)" : existing.name,
+            asset_id: activeInstall(existing.id)?.asset_id || "",
+            installed_at: "",
+            created_at: localDateTime(existing.created_at),
           }
-        : {},
+        : { installed_at: "" },
     );
   }
   function install(c) {
@@ -373,7 +411,7 @@ function App() {
         </nav>
         <div className="sidebar-footer">
           <span>Personal Asset Lifecycle Tracker</span>
-          <small>v0.1.0 · {data.settings.timezone}</small>
+          <small>v0.2.0 · {data.settings.timezone}</small>
           <button
             className="ghost"
             onClick={() =>
@@ -555,6 +593,7 @@ function App() {
                     </button>
                   </div>
                   <p>{a.notes || "No notes yet."}</p>
+                  <p className="muted">In use since {date(a.in_use_since)}</p>
                   <p className="muted">Installed components</p>
                   <div className="chips">
                     {active
@@ -603,6 +642,12 @@ function App() {
                         onClick={() => addComponent(c)}
                       >
                         Edit component
+                      </button>
+                      <button
+                        className="secondary"
+                        onClick={() => addComponent(c, true)}
+                      >
+                        Duplicate
                       </button>
                       <button className="secondary" onClick={() => install(c)}>
                         Install / transfer
@@ -862,13 +907,77 @@ function App() {
                   <p className="eyebrow">ACTIVITY IMPORT</p>
                   <h2>Garmin Connect</h2>
                   <span className="badge">
-                    {data.settings.garmin_configured
-                      ? "Key configured · not live verified"
-                      : "Key not configured"}
+                    {data.settings.garmin.authenticated
+                      ? "Authentication verified"
+                      : data.settings.garmin_configured
+                        ? "Key configured · authenticate to verify"
+                        : "Key not configured"}
                   </span>
                   <p>
                     Official Personal API only. Activities provide distance and
                     runtime; gear assignments live here.
+                  </p>
+                  <div className="actions">
+                    <button
+                      disabled={busy}
+                      onClick={() =>
+                        form(
+                          "Save and authenticate Garmin key",
+                          [field("api_key", "Personal API key", "password")],
+                          (v) =>
+                            api("/garmin/credentials", "POST", {
+                              api_key: v.api_key,
+                            }),
+                          {},
+                          "Save and authenticate",
+                        )
+                      }
+                    >
+                      Add / replace key
+                    </button>
+                    {data.settings.garmin_configured && (
+                      <button
+                        className="secondary"
+                        disabled={busy}
+                        onClick={() =>
+                          run(
+                            () => api("/garmin/credentials", "POST", {}),
+                            "Garmin authentication verified",
+                          )
+                        }
+                      >
+                        Authenticate saved key
+                      </button>
+                    )}
+                    {data.settings.garmin.source === "web" && (
+                      <button
+                        className="ghost"
+                        disabled={busy}
+                        onClick={() =>
+                          form("Remove saved Garmin key", [], () =>
+                            api("/garmin/credentials", "DELETE"),
+                          )
+                        }
+                      >
+                        Remove saved key
+                      </button>
+                    )}
+                  </div>
+                  {data.settings.garmin.verified_at && (
+                    <small>
+                      Last authenticated:{" "}
+                      {date(data.settings.garmin.verified_at)}
+                    </small>
+                  )}
+                  {data.settings.garmin.error && (
+                    <p role="alert" className="error">
+                      {data.settings.garmin.error}
+                    </p>
+                  )}
+                  <p className="muted">
+                    {data.settings.garmin.source === "web"
+                      ? "Using the encrypted key saved here."
+                      : "Container deployments must pass GARMIN_API_KEY to the running container, or save a key here."}
                   </p>
                   <a
                     href="https://developer.garmin.com/gc-developer-program/personal/personal-api/"
@@ -1147,7 +1256,17 @@ function RuleList({ statuses, onLog, onEdit, empty }) {
     </div>
   );
 }
-function FormDialog({ title, fields, values, onClose, onSubmit, busy, error }) {
+function FormDialog({
+  title,
+  fields,
+  values,
+  onClose,
+  onSubmit,
+  busy,
+  error,
+  submitLabel = "Save",
+}) {
+  const [dateEdited, setDateEdited] = useState(false);
   const [value, setValue] = useState(() =>
     Object.fromEntries(
       fields.map((f) => [
@@ -1224,7 +1343,15 @@ function FormDialog({ title, fields, values, onClose, onSubmit, busy, error }) {
         <form
           onSubmit={(e) => {
             e.preventDefault();
-            onSubmit(value);
+            const submitted = new FormData(e.currentTarget);
+            // Native date pickers can commit their value on blur. Read the
+            // actual date controls at submit rather than an earlier render.
+            const dates = Object.fromEntries(
+              fields
+                .filter((f) => f.type === "datetime-local")
+                .map((f) => [f.name, submitted.get(f.name)]),
+            );
+            onSubmit({ ...value, ...dates });
           }}
         >
           {fields.map((f) => (
@@ -1252,10 +1379,19 @@ function FormDialog({ title, fields, values, onClose, onSubmit, busy, error }) {
                 </div>
               ) : f.type === "select" ? (
                 <select
+                  name={f.name}
                   required={!f.options.some((o) => o.value === "")}
                   value={value[f.name]}
                   onChange={(e) =>
-                    setValue({ ...value, [f.name]: e.target.value })
+                    setValue({
+                      ...value,
+                      [f.name]: e.target.value,
+                      ...(f.inheritedDates &&
+                      !dateEdited &&
+                      f.inheritedDates[e.target.value]
+                        ? { created_at: f.inheritedDates[e.target.value] }
+                        : {}),
+                    })
                   }
                 >
                   {f.options.map((o) => (
@@ -1266,15 +1402,41 @@ function FormDialog({ title, fields, values, onClose, onSubmit, busy, error }) {
                 </select>
               ) : f.type === "textarea" ? (
                 <textarea
+                  name={f.name}
                   value={value[f.name]}
                   rows={5}
                   onChange={(e) =>
-                    setValue({ ...value, [f.name]: e.target.value })
+                    setValue({
+                      ...value,
+                      [f.name]: e.target.value,
+                      ...(f.inheritedDates &&
+                      !dateEdited &&
+                      f.inheritedDates[e.target.value]
+                        ? { created_at: f.inheritedDates[e.target.value] }
+                        : {}),
+                    })
                   }
                 />
               ) : (
                 <input
+                  name={f.name}
                   type={f.type}
+                  onInput={
+                    f.type === "datetime-local"
+                      ? (e) => {
+                          if (f.name === "created_at") setDateEdited(true);
+                          const inputValue = e.currentTarget.value;
+                          setValue((previous) => ({
+                            ...previous,
+                            [f.name]: inputValue,
+                          }));
+                        }
+                      : undefined
+                  }
+                  autoComplete={
+                    f.type === "password" ? "new-password" : undefined
+                  }
+                  list={f.suggestions ? "suggestions-" + f.name : undefined}
                   value={f.type === "checkbox" ? undefined : value[f.name]}
                   checked={f.type === "checkbox" ? value[f.name] : undefined}
                   min={f.min}
@@ -1289,19 +1451,30 @@ function FormDialog({ title, fields, values, onClose, onSubmit, busy, error }) {
                       "km",
                       "hours",
                       "cost",
-                    ].includes(f.name) && f.type !== "checkbox"
+                    ].includes(f.name) &&
+                    f.type !== "checkbox" &&
+                    !f.optional
                   }
-                  onChange={(e) =>
+                  onChange={(e) => {
+                    if (f.name === "created_at") setDateEdited(true);
                     setValue({
                       ...value,
                       [f.name]:
                         f.type === "checkbox"
                           ? e.target.checked
                           : e.target.value,
-                    })
-                  }
+                    });
+                  }}
                 />
               )}
+              {f.suggestions && (
+                <datalist id={"suggestions-" + f.name}>
+                  {f.suggestions.map((s) => (
+                    <option key={s} value={s} />
+                  ))}
+                </datalist>
+              )}
+              {f.help && <small>{f.help}</small>}
             </label>
           ))}
           {error && (
@@ -1310,7 +1483,7 @@ function FormDialog({ title, fields, values, onClose, onSubmit, busy, error }) {
             </p>
           )}
           <div className="actions">
-            <button disabled={busy}>{busy ? "Saving…" : "Save"}</button>
+            <button disabled={busy}>{busy ? "Saving…" : submitLabel}</button>
             <button
               type="button"
               className="ghost"

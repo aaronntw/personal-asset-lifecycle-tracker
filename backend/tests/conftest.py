@@ -19,7 +19,10 @@ from backend.app.security import attempts
 
 
 @pytest.fixture
-def client():
+def client(monkeypatch):
+    # Never use an operator's real integration key in automated tests.
+    monkeypatch.delenv('GARMIN_API_KEY', raising=False)
+    monkeypatch.delenv('GARMIN_API_KEY_FILE', raising=False)
     Base.metadata.drop_all(engine)
     with engine.begin() as conn:
         conn.exec_driver_sql('DROP TABLE IF EXISTS alembic_version')

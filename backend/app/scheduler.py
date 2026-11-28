@@ -7,6 +7,7 @@ from .models import JobState, now
 from .garmin import client, reconcile
 from .notifications import evaluate, deliver
 from .config import secret
+from .credentials import garmin_key
 
 
 def tick():
@@ -18,10 +19,16 @@ def tick():
             db.commit()
         interval = max(5, int(os.getenv('GARMIN_SYNC_INTERVAL_MINUTES', '360')))
         due = not state.last_success or datetime.now(timezone.utc) - datetime.fromisoformat(state.last_success) >= timedelta(minutes=interval)
-        if secret('GARMIN_API_KEY') and due:
+        if due:
             try:
+                key = garmin_key(db)
+                if not key:
+                    evaluate(db)
+                    db.commit()
+                    deliver(db)
+                    return
                 end = datetime.now(timezone.utc).date()
-                rows = client.fetch((end - timedelta(days=14)).isoformat(), end.isoformat())
+                rows = client.fetch((end - timedelta(days=14)).isoformat(), end.isoformat(), api_key=key)
                 reconcile(db, rows, (end - timedelta(days=14)).isoformat(), end.isoformat())
                 state.last_success = now()
                 state.last_error = ''

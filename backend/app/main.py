@@ -3,17 +3,19 @@ from contextlib import asynccontextmanager
 from datetime import date, datetime, timezone
 from fastapi import FastAPI, Depends, HTTPException, Request, Response, Query
 from fastapi.responses import JSONResponse
+from fastapi.exceptions import RequestValidationError
 from sqlalchemy import select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session as DBSession
 from . import config, schemas as s
 from .database import Session, session
 from .models import (Asset, Component, Installation, Rule, Inventory, StockMove, Maintenance,
-                     Reading, Activity, Mapping, Notification, JobState, TABLES, now)
+                     Reading, Activity, Mapping, Notification, JobState, IntegrationCredential, TABLES, now)
 from .security import authenticated, ingest_authenticated, check_origin, login_allowed, signer
 from .lifecycle import asset_metrics, component_metrics, rule_status
 from .garmin import client, import_rows, reconcile, GarminError
 from .notifications import evaluate
+from .credentials import garmin_key, garmin_status, cipher, fingerprint
 
 
 @asynccontextmanager
@@ -29,7 +31,7 @@ async def lifespan(app):
         scheduler.shutdown(wait=False)
 
 
-app = FastAPI(title='Personal Asset Lifecycle Tracker', version='0.1.0', lifespan=lifespan,
+app = FastAPI(title='Personal Asset Lifecycle Tracker', version='0.2.0', lifespan=lifespan,
               docs_url=None, redoc_url=None, openapi_url=None)
 
 
@@ -48,6 +50,13 @@ async def limits(request, call_next):
 @app.exception_handler(IntegrityError)
 async def integrity_error(request, exc):
     return JSONResponse({'detail': 'Conflicting record or invalid reference'}, status_code=409)
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_error(request, exc):
+    # Do not echo submitted secrets in validation responses.
+    return JSONResponse({'detail': [{key: error[key] for key in ('loc', 'msg', 'type')}
+                                    for error in exc.errors()]}, status_code=422)
 
 
 def row(obj):
@@ -76,7 +85,7 @@ def lock(db, model, id):
 @app.get('/api/health')
 def health(db: DBSession = Depends(session)):
     db.execute(text('SELECT 1'))
-    return {'status': 'ok', 'version': os.getenv('APP_VERSION', '0.1.0')}
+    return {'status': 'ok', 'version': os.getenv('APP_VERSION', '0.2.0')}
 
 
 @app.post('/api/auth/login')
@@ -105,18 +114,23 @@ def state(db: DBSession = Depends(session)):
                 readings=[row(x) for x in db.scalars(select(Reading).order_by(Reading.occurred_at.desc()).limit(100))],
                 statuses=[rule_status(db, r) for r in db.scalars(select(Rule))],
                 settings={'timezone': os.getenv('TZ', 'Asia/Kuala_Lumpur'), 'currency': 'MYR',
-                          'garmin_configured': bool(config.secret('GARMIN_API_KEY')),
+                          'garmin_configured': garmin_status(db)['configured'],
+                          'garmin': garmin_status(db),
                           'ha_notifications_configured': bool(config.secret('HA_NOTIFICATION_WEBHOOK_URL'))})
 
 
 @app.post('/api/assets', dependencies=[Depends(authenticated)])
 def add_asset(body: s.AssetInput, db: DBSession = Depends(session)):
+    if body.in_use_since > now():
+        raise HTTPException(422, 'In-use date cannot be in the future')
     return save(db, Asset(**body.model_dump()))
 
 
 @app.put('/api/assets/{id}', dependencies=[Depends(authenticated)])
 def edit_asset(id: int, body: s.AssetInput, db: DBSession = Depends(session)):
     obj = get(db, Asset, id)
+    if body.in_use_since > now():
+        raise HTTPException(422, 'In-use date cannot be in the future')
     for k, v in body.model_dump().items():
         setattr(obj, k, v)
     return save(db, obj)
@@ -124,30 +138,36 @@ def edit_asset(id: int, body: s.AssetInput, db: DBSession = Depends(session)):
 
 @app.post('/api/components', dependencies=[Depends(authenticated)])
 def add_component(body: s.ComponentInput, db: DBSession = Depends(session)):
+    if body.asset_id is not None and 'created_at' not in body.model_fields_set:
+        body.created_at = get(db, Asset, body.asset_id).in_use_since
     if body.created_at > now():
         raise HTTPException(422, 'Component start date cannot be in the future')
     if body.parent_id:
         if get(db, Component, body.parent_id).retired:
             raise HTTPException(409, 'A retired component cannot be a parent')
-    return save(db, Component(**body.model_dump()))
+    component = Component(**body.model_dump(exclude={'asset_id', 'installed_at'}))
+    db.add(component)
+    db.flush()
+    if body.asset_id is not None:
+        record_installation(db, component, body.asset_id, body.installed_at or body.created_at)
+    return save(db, component)
 
 
-@app.post('/api/components/{id}/install', dependencies=[Depends(authenticated)])
-def install(id: int, body: s.InstallInput, db: DBSession = Depends(session)):
-    component = lock(db, Component, id)
-    get(db, Asset, body.asset_id)
+def record_installation(db, component, asset_id, started_at=None):
+    id = component.id
+    get(db, Asset, asset_id)
     if component.retired:
         raise HTTPException(409, 'Retired components cannot be installed')
     if component.parent_id:
         parent_install = db.scalar(select(Installation).where(Installation.component_id == component.parent_id, Installation.ended_at == None))
-        if not parent_install or parent_install.asset_id != body.asset_id:
+        if not parent_install or parent_install.asset_id != asset_id:
             raise HTTPException(409, 'Install the parent on this asset first')
-        if body.started_at and body.started_at < parent_install.started_at:
+        if started_at and started_at < parent_install.started_at:
             raise HTTPException(409, 'Child installation cannot precede the parent installation')
     children = list(db.scalars(select(Component).where(Component.parent_id == id)))
     if any(db.scalar(select(Installation.id).where(Installation.component_id == c.id, Installation.ended_at == None)) for c in children):
         raise HTTPException(409, 'Remove child components before transferring their parent')
-    at = body.started_at or now()
+    at = started_at or now()
     if at > now() or at < component.created_at:
         raise HTTPException(422, 'Install date must be between the component start date and now')
     previous_installations = list(db.scalars(select(Installation).where(Installation.component_id == id)))
@@ -155,7 +175,17 @@ def install(id: int, body: s.InstallInput, db: DBSession = Depends(session)):
         raise HTTPException(409, 'Install date overlaps an existing installation')
     for previous in db.scalars(select(Installation).where(Installation.component_id == id, Installation.ended_at == None)):
         previous.ended_at = at
-    return save(db, Installation(component_id=id, asset_id=body.asset_id, started_at=at))
+    installation = Installation(component_id=id, asset_id=asset_id, started_at=at)
+    db.add(installation)
+    db.flush()
+    return installation
+
+
+@app.post('/api/components/{id}/install', dependencies=[Depends(authenticated)])
+def install(id: int, body: s.InstallInput, db: DBSession = Depends(session)):
+    component = lock(db, Component, id)
+    installation = record_installation(db, component, body.asset_id, body.started_at)
+    return save(db, installation)
 
 
 @app.put('/api/components/{id}', dependencies=[Depends(authenticated)])
@@ -177,24 +207,37 @@ def edit_component(id: int, body: s.ComponentInput, db: DBSession = Depends(sess
         if parent.retired:
             raise HTTPException(409, 'A retired component cannot be a parent')
         parent_id = parent.parent_id
-    if body.parent_id:
-        active = db.scalar(select(Installation).where(Installation.component_id == id, Installation.ended_at == None))
+    active = db.scalar(select(Installation).where(Installation.component_id == id, Installation.ended_at == None))
+    target_id = body.asset_id if 'asset_id' in body.model_fields_set else (active.asset_id if active else None)
+    if body.parent_id and target_id is not None:
         parent_active = db.scalar(select(Installation).where(Installation.component_id == body.parent_id, Installation.ended_at == None))
-        if active and (not parent_active or active.asset_id != parent_active.asset_id):
+        if not parent_active or target_id != parent_active.asset_id:
             raise HTTPException(409, 'Installed parent and child must share an asset')
-    for key, value in body.model_dump().items():
+    for key, value in body.model_dump(exclude={'asset_id', 'installed_at'}).items():
         setattr(obj, key, value)
+    if 'asset_id' in body.model_fields_set:
+        if target_id is None and active:
+            end_installations(db, id)
+        elif target_id is not None and (not active or active.asset_id != target_id):
+            first_time = first is None
+            record_installation(db, obj, target_id, body.installed_at or (body.created_at if first_time else None))
+        elif active and body.installed_at and body.installed_at != active.started_at:
+            raise HTTPException(422, 'Use Install / transfer to change installation history')
     return save(db, obj)
 
 
-@app.post('/api/components/{id}/remove', dependencies=[Depends(authenticated)])
-def remove(id: int, db: DBSession = Depends(session)):
-    lock(db, Component, id)
+def end_installations(db, id):
     children = list(db.scalars(select(Component).where(Component.parent_id == id)))
     if any(db.scalar(select(Installation.id).where(Installation.component_id == c.id, Installation.ended_at == None)) for c in children):
         raise HTTPException(409, 'Remove child components first')
     for previous in db.scalars(select(Installation).where(Installation.component_id == id, Installation.ended_at == None)):
         previous.ended_at = now()
+
+
+@app.post('/api/components/{id}/remove', dependencies=[Depends(authenticated)])
+def remove(id: int, db: DBSession = Depends(session)):
+    lock(db, Component, id)
+    end_installations(db, id)
     db.commit()
     return {'ok': True}
 
@@ -348,12 +391,45 @@ def manual_import(rows: list[dict], db: DBSession = Depends(session)):
     return {'imported': count}
 
 
+@app.post('/api/garmin/credentials', dependencies=[Depends(authenticated)])
+def authenticate_garmin(body: s.GarminCredentialsInput, db: DBSession = Depends(session)):
+    supplied = body.api_key.get_secret_value().strip() if body.api_key else None
+    try:
+        key = supplied if supplied is not None else garmin_key(db)
+        client.access_token(key, force=True)
+    except (GarminError, ValueError) as error:
+        if supplied is None:
+            credential = db.get(IntegrationCredential, 'garmin')
+            if credential:
+                credential.last_error = str(error)[:200]
+                db.commit()
+        raise HTTPException(502, str(error)) from None
+    credential = db.get(IntegrationCredential, 'garmin') or IntegrationCredential(name='garmin')
+    if supplied is not None:
+        credential.encrypted_value = cipher().encrypt(key.encode()).decode()
+    credential.fingerprint = fingerprint(key)
+    credential.verified_at = now()
+    credential.last_error = ''
+    db.add(credential)
+    db.commit()
+    return garmin_status(db)
+
+
+@app.delete('/api/garmin/credentials', dependencies=[Depends(authenticated)])
+def remove_garmin_credentials(db: DBSession = Depends(session)):
+    credential = db.get(IntegrationCredential, 'garmin')
+    if credential:
+        db.delete(credential)
+        db.commit()
+    return garmin_status(db)
+
+
 @app.post('/api/garmin/sync', dependencies=[Depends(authenticated)])
 def sync(start_date: date, end_date: date, db: DBSession = Depends(session)):
     if start_date > end_date:
         raise HTTPException(422, 'Start date must precede end date')
     try:
-        count = reconcile(db, client.fetch(start_date.isoformat(), end_date.isoformat()), start_date.isoformat(), end_date.isoformat())
+        count = reconcile(db, client.fetch(start_date.isoformat(), end_date.isoformat(), api_key=garmin_key(db)), start_date.isoformat(), end_date.isoformat())
     except GarminError as e:
         raise HTTPException(502, str(e))
     except Exception:

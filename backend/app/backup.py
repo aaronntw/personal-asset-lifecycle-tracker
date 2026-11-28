@@ -15,6 +15,9 @@ def restore(path):
             raise ValueError('Target database must be empty')
         for model in TABLES:
             values = payload['tables'][model.__tablename__]
+            if model.__tablename__ == 'assets':
+                for value in values:
+                    value.setdefault('in_use_since', value.get('created_at'))
             fields = {c.name for c in model.__table__.columns}
             if any(set(value) != fields for value in values):
                 raise ValueError('Invalid backup columns')

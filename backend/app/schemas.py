@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 from typing import Literal
-from pydantic import BaseModel, Field, ConfigDict, field_validator
+from pydantic import BaseModel, Field, ConfigDict, field_validator, SecretStr
 
 Metric = Literal['km', 'hours', 'cycles', 'quantity', 'condition', 'days']
 Profile = Literal['outdoor', 'indoor', 'manual']
@@ -22,6 +22,8 @@ class AssetInput(Input):
     category: str = Field(default='Equipment', max_length=80)
     offsets: dict[str, float] = Field(default_factory=dict)
     notes: str = Field(default='', max_length=4000)
+    in_use_since: str
+    _in_use_since = field_validator('in_use_since')(timestamp)
 
     @field_validator('offsets')
     @classmethod
@@ -38,6 +40,13 @@ class ComponentInput(Input):
     profiles: list[Profile] = Field(default_factory=lambda: ['outdoor', 'indoor', 'manual'])
     offsets: dict[str, float] = Field(default_factory=dict)
     created_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    asset_id: int | None = None
+    installed_at: str | None = None
+
+    @field_validator('installed_at')
+    @classmethod
+    def installation_timestamp(cls, value):
+        return timestamp(value) if value else None
     _created_at = field_validator('created_at')(timestamp)
     _offsets = field_validator('offsets')(AssetInput.offsets_valid.__func__)
 
@@ -113,6 +122,10 @@ class Assignment(Input):
 class Login(Input):
     username: str = Field(max_length=200)
     password: str = Field(max_length=1000)
+
+
+class GarminCredentialsInput(Input):
+    api_key: SecretStr | None = Field(default=None, min_length=1, max_length=4096)
 
 
 class GarminRow(Input):

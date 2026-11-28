@@ -1,6 +1,11 @@
 import os
 from pathlib import Path
 from sqlalchemy import URL
+from dotenv import load_dotenv
+
+# Local development: load the repository .env without overriding container variables.
+# Docker deployments still need to pass/mount configuration explicitly.
+load_dotenv(Path(__file__).resolve().parents[2] / '.env', override=False)
 
 
 def secret(name, default=''):

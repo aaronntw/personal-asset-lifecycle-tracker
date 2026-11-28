@@ -13,6 +13,8 @@ OLD = '2020-01-01T00:00:00+00:00'
 
 
 def post(c, path, data):
+    if path == '/assets':
+        data = {'in_use_since': OLD, **data}
     r = c.post('/api' + path, json=data)
     assert r.status_code == 200, r.text
     return r.json()

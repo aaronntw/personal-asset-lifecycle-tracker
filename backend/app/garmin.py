@@ -1,6 +1,8 @@
 """Only the official Personal API host and documented paths are used."""
 import os
 import time
+import hashlib
+import threading
 from datetime import datetime, timezone
 import httpx
 from pydantic import ValidationError
@@ -23,34 +25,49 @@ class GarminClient:
         self.client = httpx.Client(base_url=HOST, timeout=30, follow_redirects=False, transport=transport)
         self.token = None
         self.expires = 0
+        self.key_fingerprint = None
+        self.token_lock = threading.RLock()
 
-    def access_token(self):
-        if self.token and time.monotonic() < self.expires:
+    def access_token(self, api_key=None, force=False):
+        with self.token_lock:
+            return self._access_token(api_key, force)
+
+    def _access_token(self, api_key, force):
+        key = (api_key if api_key is not None else secret('GARMIN_API_KEY')).strip()
+        fingerprint = hashlib.sha256(key.encode()).hexdigest()
+        if not force and self.token and self.key_fingerprint == fingerprint and time.monotonic() < self.expires:
             return self.token
-        key = secret('GARMIN_API_KEY')
         if not key:
             raise GarminError('GARMIN_API_KEY is not configured')
-        response = self.client.post(TOKEN_PATH, headers={'Authorization': 'ApiKey ' + key})
+        try:
+            response = self.client.post(TOKEN_PATH, headers={'Authorization': 'ApiKey ' + key})
+        except httpx.HTTPError:
+            raise GarminError('Could not reach Garmin; check network access and try again') from None
         if response.status_code != 200:
             raise GarminError(f'Garmin token request failed (HTTP {response.status_code}); check key and expiry')
-        body = response.json()
-        self.token = body.get('access_token')
-        if not isinstance(self.token, str) or not self.token:
+        try:
+            body = response.json()
+            token = body.get('access_token')
+            lifetime = min(float(body.get('expires_in', 86400)), 86400)
+        except (ValueError, AttributeError, TypeError):
+            raise GarminError('Unexpected Garmin token response') from None
+        if not isinstance(token, str) or not token or lifetime <= 0:
             raise GarminError('Garmin token response has no access_token; verify official token response schema')
-        self.expires = time.monotonic() + min(float(body.get('expires_in', 86400)), 86400) - 300
+        self.token = token
+        self.key_fingerprint = fingerprint
+        self.expires = time.monotonic() + max(0, lifetime - min(300, lifetime / 10))
         return self.token
 
-    def fetch(self, start_date, end_date):
+    def fetch(self, start_date, end_date, api_key=None):
         rows = []
         for page in range(1000):
             params = dict(start=page * 99, limit=99, startDate=start_date, endDate=end_date,
                           sortOrder='asc', excludeChildren='true')
             response = self.client.get(ACTIVITIES_PATH, params=params,
-                                       headers={'Authorization': 'Bearer ' + self.access_token()})
+                                       headers={'Authorization': 'Bearer ' + self.access_token(api_key)})
             if response.status_code == 401:
-                self.token = None
                 response = self.client.get(ACTIVITIES_PATH, params=params,
-                                           headers={'Authorization': 'Bearer ' + self.access_token()})
+                                           headers={'Authorization': 'Bearer ' + self.access_token(api_key, force=True)})
             if response.status_code != 200:
                 raise GarminError(f'Garmin activities request failed (HTTP {response.status_code}); retry later')
             batch = response.json()

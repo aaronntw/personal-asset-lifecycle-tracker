@@ -1,7 +1,6 @@
 services:
   lifecycle:
-    # Publish the repository first. This image is a target, not an existing release.
-    image: ghcr.io/aaronntw/personal-asset-lifecycle-tracker:v0.1.0
+    image: ghcr.io/aaronntw/personal-asset-lifecycle-tracker:latest
     ports: ['4887:80']
     restart: unless-stopped
     environment:

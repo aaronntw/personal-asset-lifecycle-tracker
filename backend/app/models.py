@@ -15,6 +15,16 @@ class Asset(Base):
     offsets = Column(JSON, default=dict, nullable=False)
     created_at = Column(String(40), default=now, nullable=False)
     notes = Column(String(4000), default='', nullable=False)
+    in_use_since = Column(String(40), nullable=False, server_default='')
+
+
+class IntegrationCredential(Base):
+    __tablename__ = 'integration_credentials'
+    name = Column(String(80), primary_key=True)
+    encrypted_value = Column(String(12000), nullable=True)
+    fingerprint = Column(String(64), nullable=True)
+    verified_at = Column(String(40), nullable=True)
+    last_error = Column(String(200), default='', nullable=False)
 
 
 class Component(Base):
