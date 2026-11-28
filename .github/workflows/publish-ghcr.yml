@@ -54,7 +54,7 @@ jobs:
           curl --retry 20 --retry-all-errors --retry-delay 2 --max-time 5 --fail http://127.0.0.1:4887/api/health
           test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:4887/api/state)" = 401
           curl --fail http://127.0.0.1:4887/ | grep 'Personal Asset Lifecycle Tracker'
-          test "$(docker inspect smoke --format '{{.Config.Healthcheck.Interval}}')" = 120000000000
+          test "$(docker inspect smoke --format '{{json .Config.Healthcheck.Interval}}')" = 120000000000
           docker logs smoke > /tmp/lifecycle-access.log 2>&1
           ! grep -E '"GET /api/health HTTP/[^" ]+" 200' /tmp/lifecycle-access.log
           grep -E '"GET /api/state HTTP/[^" ]+" 401' /tmp/lifecycle-access.log
