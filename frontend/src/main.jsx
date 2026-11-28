@@ -411,7 +411,7 @@ function App() {
         </nav>
         <div className="sidebar-footer">
           <span>Personal Asset Lifecycle Tracker</span>
-          <small>v0.2.0 · {data.settings.timezone}</small>
+          <small>v0.2.1 · {data.settings.timezone}</small>
           <button
             className="ghost"
             onClick={() =>

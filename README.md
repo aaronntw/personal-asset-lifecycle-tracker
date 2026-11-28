@@ -1,6 +1,6 @@
 # Personal Asset Lifecycle Tracker
 
-Self-hosted React/Vite PWA + FastAPI + SQLAlchemy application for assets, physical components, maintenance and spare stock. Version **0.2.0**. PostgreSQL and SQLite use the same Alembic schema. Default timezone: `Asia/Kuala_Lumpur`; costs: MYR.
+Self-hosted React/Vite PWA + FastAPI + SQLAlchemy application for assets, physical components, maintenance and spare stock. Version **0.2.1**. PostgreSQL and SQLite use the same Alembic schema. Default timezone: `Asia/Kuala_Lumpur`; costs: MYR.
 
 ## Implemented
 
@@ -23,7 +23,7 @@ Self-hosted React/Vite PWA + FastAPI + SQLAlchemy application for assets, physic
 3. Run `docker compose up -d --build` from this repository.
 4. Open `http://localhost:4887` for local HTTP, or your configured HTTPS hostname. Sign in with the configured account. Health endpoint: `/api/health`.
 
-One image contains compiled React, Nginx and FastAPI. Container port 80 maps to 4887. SQLite persists under `/data/lifecycle.db`. Startup applies Alembic migrations before starting the API. The entrypoint shuts down both processes if either exits; Docker restarts the container.
+One image contains compiled React, Nginx and FastAPI. Container health checks run every two minutes. Successful health probes are omitted from the API access log; failed probes and other requests remain logged. This reduces probe traffic by 75% compared with the former 30-second interval, with slower detection of a new unhealthy state. Container port 80 maps to 4887. SQLite persists under `/data/lifecycle.db`. Startup applies Alembic migrations before starting the API. The entrypoint shuts down both processes if either exits; Docker restarts the container.
 
 Do not run more than **one application instance or one Uvicorn worker**: that instance owns the scheduler. Use PostgreSQL for the primary production deployment. No Redis or separate worker is required for this release.
 

@@ -16,12 +16,14 @@ from .lifecycle import asset_metrics, component_metrics, rule_status
 from .garmin import client, import_rows, reconcile, GarminError
 from .notifications import evaluate
 from .credentials import garmin_key, garmin_status, cipher, fingerprint
+from .access_logging import configure_access_logs
 
 
 @asynccontextmanager
 async def lifespan(app):
     if len(config.SECRET) < 32 or len(config.PASSWORD) < 12:
         raise RuntimeError('Set APP_SECRET_KEY (32+ characters) and WEB_AUTH_PASSWORD (12+ characters)')
+    configure_access_logs()
     scheduler = None
     if os.getenv('SCHEDULER_ENABLED', 'true').lower() == 'true':
         from .scheduler import start
@@ -31,7 +33,7 @@ async def lifespan(app):
         scheduler.shutdown(wait=False)
 
 
-app = FastAPI(title='Personal Asset Lifecycle Tracker', version='0.2.0', lifespan=lifespan,
+app = FastAPI(title='Personal Asset Lifecycle Tracker', version='0.2.1', lifespan=lifespan,
               docs_url=None, redoc_url=None, openapi_url=None)
 
 
@@ -85,7 +87,7 @@ def lock(db, model, id):
 @app.get('/api/health')
 def health(db: DBSession = Depends(session)):
     db.execute(text('SELECT 1'))
-    return {'status': 'ok', 'version': os.getenv('APP_VERSION', '0.2.0')}
+    return {'status': 'ok', 'version': os.getenv('APP_VERSION', '0.2.1')}
 
 
 @app.post('/api/auth/login')

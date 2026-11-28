@@ -1,6 +1,6 @@
 {
   "name": "personal-asset-lifecycle-tracker",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "private": true,
   "type": "module",
   "scripts": {"dev": "vite --host 127.0.0.1", "build": "vite build", "test": "node --test tests/*.test.js"},
