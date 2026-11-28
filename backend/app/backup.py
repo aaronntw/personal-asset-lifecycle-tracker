@@ -1,0 +1,43 @@
+"""Offline portable restore, to an empty migrated database only."""
+import json
+import sys
+from sqlalchemy import select, text
+from .database import Session, engine
+from .models import TABLES
+
+
+def restore(path):
+    payload = json.load(open(path, encoding='utf-8'))
+    if payload.get('format') != 1 or set(payload['tables']) != {m.__tablename__ for m in TABLES}:
+        raise ValueError('Unsupported backup format')
+    with Session.begin() as db:
+        if any(db.scalar(select(m).limit(1)) for m in TABLES):
+            raise ValueError('Target database must be empty')
+        for model in TABLES:
+            values = payload['tables'][model.__tablename__]
+            fields = {c.name for c in model.__table__.columns}
+            if any(set(value) != fields for value in values):
+                raise ValueError('Invalid backup columns')
+            # Parent components must precede children. Normal exports preserve creation order.
+            if model.__tablename__ == 'components':
+                ordered, pending, seen = [], list(values), set()
+                while pending:
+                    batch = [v for v in pending if v['parent_id'] is None or v['parent_id'] in seen]
+                    if not batch:
+                        raise ValueError('Invalid component hierarchy')
+                    for value in batch:
+                        ordered.append(value)
+                        pending.remove(value)
+                        seen.add(value['id'])
+                values = ordered
+            for value in values:
+                db.add(model(**value))
+                db.flush()
+            if engine.dialect.name == 'postgresql' and 'id' in fields and values:
+                table = model.__tablename__  # Fixed internal table names only.
+                db.execute(text(f"SELECT setval(pg_get_serial_sequence('{table}', 'id'), (SELECT MAX(id) FROM {table}))"))
+
+
+if __name__ == '__main__':
+    restore(sys.argv[1])
+    print('Restore completed')

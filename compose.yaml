@@ -1,0 +1,19 @@
+services:
+  lifecycle:
+    image: personal-asset-lifecycle-tracker:local
+    build: .
+    ports: ['4887:80']
+    environment:
+      TZ: Asia/Kuala_Lumpur
+      DB_TYPE: sqlite
+      SQLITE_PATH: /data/lifecycle.db
+      APP_SECRET_KEY: ${APP_SECRET_KEY:?Set APP_SECRET_KEY}
+      WEB_AUTH_USERNAME: ${WEB_AUTH_USERNAME:-admin}
+      WEB_AUTH_PASSWORD: ${WEB_AUTH_PASSWORD:?Set WEB_AUTH_PASSWORD}
+      COOKIE_SECURE: ${COOKIE_SECURE:-true}
+      HA_INGEST_TOKEN: ${HA_INGEST_TOKEN:-}
+      HA_NOTIFICATION_WEBHOOK_URL: ${HA_NOTIFICATION_WEBHOOK_URL:-}
+      GARMIN_API_KEY: ${GARMIN_API_KEY:-}
+      GARMIN_SYNC_INTERVAL_MINUTES: '360'
+    volumes: ['./data:/data']
+    restart: unless-stopped

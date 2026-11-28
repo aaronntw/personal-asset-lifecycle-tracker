@@ -1,0 +1,385 @@
+import os
+from contextlib import asynccontextmanager
+from datetime import date, datetime, timezone
+from fastapi import FastAPI, Depends, HTTPException, Request, Response, Query
+from fastapi.responses import JSONResponse
+from sqlalchemy import select, text, update
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session as DBSession
+from . import config, schemas as s
+from .database import Session, session
+from .models import (Asset, Component, Installation, Rule, Inventory, StockMove, Maintenance,
+                     Reading, Activity, Mapping, Notification, JobState, TABLES, now)
+from .security import authenticated, ingest_authenticated, check_origin, login_allowed, signer
+from .lifecycle import asset_metrics, component_metrics, rule_status
+from .garmin import client, import_rows, reconcile, GarminError
+from .notifications import evaluate
+
+
+@asynccontextmanager
+async def lifespan(app):
+    if len(config.SECRET) < 32 or len(config.PASSWORD) < 12:
+        raise RuntimeError('Set APP_SECRET_KEY (32+ characters) and WEB_AUTH_PASSWORD (12+ characters)')
+    scheduler = None
+    if os.getenv('SCHEDULER_ENABLED', 'true').lower() == 'true':
+        from .scheduler import start
+        scheduler = start()
+    yield
+    if scheduler:
+        scheduler.shutdown(wait=False)
+
+
+app = FastAPI(title='Personal Asset Lifecycle Tracker', version='0.1.0', lifespan=lifespan,
+              docs_url=None, redoc_url=None, openapi_url=None)
+
+
+@app.middleware('http')
+async def limits(request, call_next):
+    # Nginx also enforces an actual body limit, including chunked requests.
+    length = request.headers.get('content-length', '0')
+    if not length.isdigit() or int(length) > 10_000_000:
+        return JSONResponse({'detail': 'Request too large'}, status_code=413)
+    response = await call_next(request)
+    response.headers['Cache-Control'] = 'no-store'
+    response.headers['X-Content-Type-Options'] = 'nosniff'
+    return response
+
+
+@app.exception_handler(IntegrityError)
+async def integrity_error(request, exc):
+    return JSONResponse({'detail': 'Conflicting record or invalid reference'}, status_code=409)
+
+
+def row(obj):
+    return {c.name: getattr(obj, c.name) for c in obj.__table__.columns}
+
+
+def get(db, model, id):
+    obj = db.get(model, id)
+    if obj is None:
+        raise HTTPException(404, 'Record not found')
+    return obj
+
+
+def save(db, obj):
+    db.add(obj)
+    db.commit()
+    return row(obj)
+
+
+def lock(db, model, id):
+    # UPDATE obtains a write lock on SQLite too; SELECT FOR UPDATE is ignored there.
+    db.execute(update(model).where(model.id == id).values(id=model.id))
+    return get(db, model, id)
+
+
+@app.get('/api/health')
+def health(db: DBSession = Depends(session)):
+    db.execute(text('SELECT 1'))
+    return {'status': 'ok', 'version': os.getenv('APP_VERSION', '0.1.0')}
+
+
+@app.post('/api/auth/login')
+def login(body: s.Login, request: Request, response: Response):
+    check_origin(request)
+    login_allowed(request, body.username, body.password)
+    response.set_cookie('session', signer().dumps(config.USERNAME), httponly=True,
+                        secure=config.SECURE_COOKIE, samesite='strict', max_age=43200, path='/')
+    return {'username': config.USERNAME}
+
+
+@app.post('/api/auth/logout', dependencies=[Depends(authenticated)])
+def logout(response: Response):
+    response.delete_cookie('session', path='/')
+    return {'ok': True}
+
+
+@app.get('/api/state', dependencies=[Depends(authenticated)])
+def state(db: DBSession = Depends(session)):
+    assets = [{**row(a), 'metrics': asset_metrics(db, a)} for a in db.scalars(select(Asset).order_by(Asset.id))]
+    components = [{**row(c), 'metrics': component_metrics(db, c)} for c in db.scalars(select(Component).order_by(Component.id))]
+    return dict(assets=assets, components=components,
+                **{m.__tablename__: [row(x) for x in db.scalars(select(m))] for m in
+                   [Installation, Rule, Inventory, StockMove, Maintenance, Mapping, Notification, JobState]},
+                activities=[row(x) for x in db.scalars(select(Activity).order_by(Activity.occurred_at.desc()).limit(1000))],
+                readings=[row(x) for x in db.scalars(select(Reading).order_by(Reading.occurred_at.desc()).limit(100))],
+                statuses=[rule_status(db, r) for r in db.scalars(select(Rule))],
+                settings={'timezone': os.getenv('TZ', 'Asia/Kuala_Lumpur'), 'currency': 'MYR',
+                          'garmin_configured': bool(config.secret('GARMIN_API_KEY')),
+                          'ha_notifications_configured': bool(config.secret('HA_NOTIFICATION_WEBHOOK_URL'))})
+
+
+@app.post('/api/assets', dependencies=[Depends(authenticated)])
+def add_asset(body: s.AssetInput, db: DBSession = Depends(session)):
+    return save(db, Asset(**body.model_dump()))
+
+
+@app.put('/api/assets/{id}', dependencies=[Depends(authenticated)])
+def edit_asset(id: int, body: s.AssetInput, db: DBSession = Depends(session)):
+    obj = get(db, Asset, id)
+    for k, v in body.model_dump().items():
+        setattr(obj, k, v)
+    return save(db, obj)
+
+
+@app.post('/api/components', dependencies=[Depends(authenticated)])
+def add_component(body: s.ComponentInput, db: DBSession = Depends(session)):
+    if body.created_at > now():
+        raise HTTPException(422, 'Component start date cannot be in the future')
+    if body.parent_id:
+        if get(db, Component, body.parent_id).retired:
+            raise HTTPException(409, 'A retired component cannot be a parent')
+    return save(db, Component(**body.model_dump()))
+
+
+@app.post('/api/components/{id}/install', dependencies=[Depends(authenticated)])
+def install(id: int, body: s.InstallInput, db: DBSession = Depends(session)):
+    component = lock(db, Component, id)
+    get(db, Asset, body.asset_id)
+    if component.retired:
+        raise HTTPException(409, 'Retired components cannot be installed')
+    if component.parent_id:
+        parent_install = db.scalar(select(Installation).where(Installation.component_id == component.parent_id, Installation.ended_at == None))
+        if not parent_install or parent_install.asset_id != body.asset_id:
+            raise HTTPException(409, 'Install the parent on this asset first')
+        if body.started_at and body.started_at < parent_install.started_at:
+            raise HTTPException(409, 'Child installation cannot precede the parent installation')
+    children = list(db.scalars(select(Component).where(Component.parent_id == id)))
+    if any(db.scalar(select(Installation.id).where(Installation.component_id == c.id, Installation.ended_at == None)) for c in children):
+        raise HTTPException(409, 'Remove child components before transferring their parent')
+    at = body.started_at or now()
+    if at > now() or at < component.created_at:
+        raise HTTPException(422, 'Install date must be between the component start date and now')
+    previous_installations = list(db.scalars(select(Installation).where(Installation.component_id == id)))
+    if any(at < (i.ended_at or i.started_at) for i in previous_installations):
+        raise HTTPException(409, 'Install date overlaps an existing installation')
+    for previous in db.scalars(select(Installation).where(Installation.component_id == id, Installation.ended_at == None)):
+        previous.ended_at = at
+    return save(db, Installation(component_id=id, asset_id=body.asset_id, started_at=at))
+
+
+@app.put('/api/components/{id}', dependencies=[Depends(authenticated)])
+def edit_component(id: int, body: s.ComponentInput, db: DBSession = Depends(session)):
+    obj = lock(db, Component, id)
+    if obj.retired:
+        raise HTTPException(409, 'Retired component history is read-only')
+    if body.created_at > now():
+        raise HTTPException(422, 'Component start date cannot be in the future')
+    first = db.scalar(select(Installation).where(Installation.component_id == id).order_by(Installation.started_at))
+    if first and body.created_at > first.started_at:
+        raise HTTPException(422, 'In-use date cannot follow the first installation')
+    parent_id, visited = body.parent_id, {id}
+    while parent_id:
+        if parent_id in visited:
+            raise HTTPException(422, 'Component hierarchy cannot contain a cycle')
+        visited.add(parent_id)
+        parent = get(db, Component, parent_id)
+        if parent.retired:
+            raise HTTPException(409, 'A retired component cannot be a parent')
+        parent_id = parent.parent_id
+    if body.parent_id:
+        active = db.scalar(select(Installation).where(Installation.component_id == id, Installation.ended_at == None))
+        parent_active = db.scalar(select(Installation).where(Installation.component_id == body.parent_id, Installation.ended_at == None))
+        if active and (not parent_active or active.asset_id != parent_active.asset_id):
+            raise HTTPException(409, 'Installed parent and child must share an asset')
+    for key, value in body.model_dump().items():
+        setattr(obj, key, value)
+    return save(db, obj)
+
+
+@app.post('/api/components/{id}/remove', dependencies=[Depends(authenticated)])
+def remove(id: int, db: DBSession = Depends(session)):
+    lock(db, Component, id)
+    children = list(db.scalars(select(Component).where(Component.parent_id == id)))
+    if any(db.scalar(select(Installation.id).where(Installation.component_id == c.id, Installation.ended_at == None)) for c in children):
+        raise HTTPException(409, 'Remove child components first')
+    for previous in db.scalars(select(Installation).where(Installation.component_id == id, Installation.ended_at == None)):
+        previous.ended_at = now()
+    db.commit()
+    return {'ok': True}
+
+
+@app.post('/api/rules', dependencies=[Depends(authenticated)])
+def add_rule(body: s.RuleInput, db: DBSession = Depends(session)):
+    get(db, Component, body.component_id)
+    if body.direction == 'lte' and body.metric != 'condition':
+        raise HTTPException(422, 'Lower-bound rules require the condition metric')
+    return save(db, Rule(**body.model_dump()))
+
+
+@app.put('/api/rules/{id}', dependencies=[Depends(authenticated)])
+def edit_rule(id: int, body: s.RuleInput, db: DBSession = Depends(session)):
+    obj = get(db, Rule, id)
+    if body.component_id != obj.component_id:
+        raise HTTPException(422, 'Rule component cannot change')
+    if body.direction == 'lte' and body.metric != 'condition':
+        raise HTTPException(422, 'Lower-bound rules require the condition metric')
+    for k, v in body.model_dump().items():
+        setattr(obj, k, v)
+    return save(db, obj)
+
+
+@app.post('/api/inventory', dependencies=[Depends(authenticated)])
+def add_inventory(body: s.InventoryInput, db: DBSession = Depends(session)):
+    return save(db, Inventory(**body.model_dump()))
+
+
+def stock_move(db, id, delta, cost, note):
+    item = lock(db, Inventory, id)
+    if item.quantity + delta < 0:
+        raise HTTPException(409, 'Insufficient stock')
+    item.quantity += delta
+    db.add(StockMove(inventory_id=id, delta=delta, cost=cost, note=note))
+    return item
+
+
+@app.post('/api/inventory/{id}/adjust', dependencies=[Depends(authenticated)])
+def adjust_stock(id: int, body: s.StockInput, db: DBSession = Depends(session)):
+    item = stock_move(db, id, body.delta, body.cost, body.note)
+    return save(db, item)
+
+
+@app.post('/api/components/{id}/maintenance', dependencies=[Depends(authenticated)])
+def maintenance(id: int, body: s.MaintenanceInput, db: DBSession = Depends(session)):
+    component = lock(db, Component, id)
+    if component.retired:
+        raise HTTPException(409, 'Component is already retired')
+    if body.rule_id:
+        rule = get(db, Rule, body.rule_id)
+        if rule.component_id != id or rule.action != body.action:
+            raise HTTPException(422, 'Rule does not match this component and action')
+    if body.action == 'service' and not body.rule_id:
+        raise HTTPException(422, 'Choose the service rule to reset')
+    if body.inventory_id:
+        stock_move(db, body.inventory_id, -body.quantity, 0, 'Maintenance: ' + component.name)
+    event = Maintenance(component_id=id, rule_id=body.rule_id, action=body.action, note=body.note, cost=body.cost)
+    db.add(event)
+    db.flush()
+    replacement_id = None
+    if body.action == 'replace':
+        if db.scalar(select(Component.id).where(Component.parent_id == id, Component.retired == False)):
+            raise HTTPException(409, 'Replace or detach child components first')
+        active = db.scalar(select(Installation).where(Installation.component_id == id, Installation.ended_at == None))
+        component.retired = True
+        fresh = Component(name=body.replacement_name or component.name, parent_id=component.parent_id,
+                          profiles=component.profiles, offsets={}, created_at=event.created_at)
+        db.add(fresh)
+        db.flush()
+        replacement_id = fresh.id
+        if active:
+            active.ended_at = event.created_at
+            db.add(Installation(component_id=fresh.id, asset_id=active.asset_id, started_at=event.created_at))
+        for old in list(db.scalars(select(Rule).where(Rule.component_id == id))):
+            values = row(old)
+            values.pop('id')
+            values['component_id'] = fresh.id
+            db.add(Rule(**values))
+    db.commit()
+    return {**row(event), 'replacement_id': replacement_id}
+
+
+def ingest(body, db):
+    lock(db, Asset, body.asset_id)
+    existing = db.scalar(select(Reading).where(Reading.asset_id == body.asset_id, Reading.source == body.source, Reading.external_id == body.external_id))
+    if existing:
+        if any(getattr(existing, k) != v for k, v in body.model_dump().items()):
+            raise HTTPException(409, 'Reading ID already exists with different data')
+        return row(existing)
+    if (body.metric == 'condition') != (body.mode == 'gauge'):
+        raise HTTPException(422, 'Condition requires gauge mode; other metrics use counter or delta')
+    if body.mode != 'gauge':
+        other = db.scalar(select(Reading).where(Reading.asset_id == body.asset_id, Reading.metric == body.metric, Reading.mode != 'gauge').order_by(Reading.occurred_at.desc()))
+        if other and (other.source != body.source or other.mode != body.mode):
+            raise HTTPException(409, 'Use one source and mode per asset metric')
+        if db.scalar(select(Activity.id).where(Activity.asset_id == body.asset_id, Activity.ignored == False)) and body.metric in ('km', 'hours', 'cycles'):
+            raise HTTPException(409, 'Asset uses activity-derived usage; avoid double counting')
+        if other and body.occurred_at <= other.occurred_at:
+            raise HTTPException(409, 'Stale or out-of-order reading')
+        if other and body.mode == 'counter' and body.value < other.value:
+            raise HTTPException(409, 'Counter decreased; correct source before resuming')
+    if datetime.fromisoformat(body.occurred_at) > datetime.now(timezone.utc):
+        raise HTTPException(422, 'Future readings are not allowed')
+    return save(db, Reading(**body.model_dump()))
+
+
+@app.post('/api/readings', dependencies=[Depends(authenticated)])
+def manual_reading(body: s.ReadingInput, db: DBSession = Depends(session)):
+    return ingest(body, db)
+
+
+@app.post('/api/metrics/ingest', dependencies=[Depends(ingest_authenticated)])
+def ha_reading(body: s.ReadingInput, db: DBSession = Depends(session)):
+    return ingest(body, db)
+
+
+@app.post('/api/mappings', dependencies=[Depends(authenticated)])
+def mapping(body: s.MappingInput, db: DBSession = Depends(session)):
+    get(db, Asset, body.asset_id)
+    obj = db.scalar(select(Mapping).where(Mapping.activity_type == body.activity_type, Mapping.profile == body.profile))
+    if obj:
+        obj.asset_id = body.asset_id
+    else:
+        obj = Mapping(**body.model_dump())
+    return save(db, obj)
+
+
+@app.put('/api/activities/{id}', dependencies=[Depends(authenticated)])
+def assign_activity(id: int, body: s.Assignment, db: DBSession = Depends(session)):
+    obj = get(db, Activity, id)
+    if body.asset_id:
+        get(db, Asset, body.asset_id)
+        if not body.ignored and db.scalar(select(Reading.id).where(Reading.asset_id == body.asset_id, Reading.mode != 'gauge', Reading.metric.in_(['km', 'hours', 'cycles']))):
+            raise HTTPException(409, 'Asset already uses sensor usage')
+    for k, v in body.model_dump().items():
+        setattr(obj, k, v)
+    obj.assigned = True
+    return save(db, obj)
+
+
+@app.post('/api/garmin/import', dependencies=[Depends(authenticated)])
+def manual_import(rows: list[dict], db: DBSession = Depends(session)):
+    if len(rows) > 10000:
+        raise HTTPException(422, 'Maximum 10,000 activities per import')
+    try:
+        count = import_rows(db, rows)
+    except ValueError as e:
+        raise HTTPException(422, 'Invalid activity import: ' + str(e)[:200])
+    db.commit()
+    return {'imported': count}
+
+
+@app.post('/api/garmin/sync', dependencies=[Depends(authenticated)])
+def sync(start_date: date, end_date: date, db: DBSession = Depends(session)):
+    if start_date > end_date:
+        raise HTTPException(422, 'Start date must precede end date')
+    try:
+        count = reconcile(db, client.fetch(start_date.isoformat(), end_date.isoformat()), start_date.isoformat(), end_date.isoformat())
+    except GarminError as e:
+        raise HTTPException(502, str(e))
+    except Exception:
+        # Do not expose upstream response bodies, keys or transport URLs.
+        raise HTTPException(502, 'Garmin import failed validation or connection; check configuration')
+    state = db.get(JobState, 'garmin') or JobState(name='garmin')
+    state.last_success, state.last_error = now(), ''
+    db.add(state)
+    db.commit()
+    return {'imported': count}
+
+
+@app.post('/api/notifications/evaluate', dependencies=[Depends(authenticated)])
+def evaluate_rules(db: DBSession = Depends(session)):
+    evaluate(db)
+    db.commit()
+    return {'ok': True}
+
+
+@app.post('/api/notifications/{id}/retry', dependencies=[Depends(authenticated)])
+def retry(id: int, db: DBSession = Depends(session)):
+    obj = get(db, Notification, id)
+    obj.status, obj.next_at, obj.attempts = 'pending', now(), 0
+    return save(db, obj)
+
+
+@app.get('/api/export', dependencies=[Depends(authenticated)])
+def export(db: DBSession = Depends(session)):
+    return {'format': 1, 'exported_at': now(), 'tables': {m.__tablename__: [row(x) for x in db.scalars(select(m))] for m in TABLES}}

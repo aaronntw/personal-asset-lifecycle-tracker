@@ -1,0 +1,9 @@
+{
+  "name": "Personal Asset Lifecycle Tracker",
+  "image": "mcr.microsoft.com/devcontainers/python:1-3.12-bookworm",
+  "features": {"ghcr.io/devcontainers/features/node:1": {"version": "22"}},
+  "forwardPorts": [5173, 8000],
+  "portsAttributes": {"5173": {"label": "Lifecycle PWA"}, "8000": {"label": "FastAPI", "onAutoForward": "silent"}},
+  "postCreateCommand": "pip install -r backend/requirements-lock.txt && npm --prefix frontend ci",
+  "containerEnv": {"SQLITE_PATH": "./data/dev.db", "SCHEDULER_ENABLED": "false", "COOKIE_SECURE": "false"}
+}

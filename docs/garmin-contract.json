@@ -1,0 +1,159 @@
+{
+  "source": "https://developer.garmin.com/gc-developer-program/personal/swagger-docs/",
+  "retrieved": "2026-11-28",
+  "servers": [
+    {
+      "url": "https://personal.connectapi.garmin.com"
+    },
+    {
+      "url": "https://personal.connectapi.garmin.cn"
+    }
+  ],
+  "paths": {
+    "/activitylist-service/activities/search/activities": {
+      "get": {
+        "parameters": [
+          {
+            "name": "start",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "default": 0
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "default": 99
+            }
+          },
+          {
+            "name": "sortOrder",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "default": "desc"
+            }
+          },
+          {
+            "name": "excludeChildren",
+            "in": "query",
+            "schema": {
+              "type": "boolean",
+              "default": true
+            }
+          },
+          {
+            "name": "startDate",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "date",
+              "example": "2026-08-31"
+            }
+          },
+          {
+            "name": "endDate",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "date",
+              "example": "2026-08-31"
+            }
+          }
+        ],
+        "response": {
+          "type": "array",
+          "items": {
+            "$ref": "#/components/schemas/SummarizedActivityDTO"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "SummarizedActivityDTO": {
+        "type": "object",
+        "properties": {
+          "activityId": {
+            "type": "integer",
+            "description": "Unique identifier of the activity",
+            "format": "int64"
+          },
+          "activityName": {
+            "type": "string",
+            "description": "Name of the activity"
+          },
+          "startTimeLocal": {
+            "type": "string",
+            "description": "Activity start date and time in the local time zone, in yyyy-MM-dd HH:mm:ss format without a UTC offset",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}$",
+            "example": "2026-08-31 17:01:18"
+          },
+          "startTimeGMT": {
+            "type": "string",
+            "description": "Activity start date and time in GMT (UTC), in yyyy-MM-dd HH:mm:ss format without a UTC offset suffix",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}$",
+            "example": "2026-08-31 22:01:18"
+          },
+          "activityType": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ActivityTypeDTO"
+              }
+            ],
+            "description": "Activity type for the activity, such as running, cycling, or swimming"
+          },
+          "distance": {
+            "type": "number",
+            "description": "The distance for the activity, in meters",
+            "format": "double"
+          },
+          "duration": {
+            "type": "number",
+            "description": "The duration for the activity, in seconds",
+            "format": "double",
+            "example": 2400.931884765625
+          },
+          "movingDuration": {
+            "type": "number",
+            "description": "The moving duration for the activity, in seconds",
+            "format": "double",
+            "example": 2396.947021484375
+          }
+        }
+      },
+      "ActivityTypeDTO": {
+        "type": "object",
+        "description": "Activity type identifier, key, and reference to its parent activity type",
+        "example": {
+          "typeId": 1,
+          "typeKey": "running",
+          "parentTypeId": 17
+        },
+        "properties": {
+          "typeId": {
+            "type": "integer",
+            "description": "Identifier of the activity type",
+            "format": "int64"
+          },
+          "typeKey": {
+            "type": "string",
+            "description": "Key identifying the activity type"
+          },
+          "parentTypeId": {
+            "type": "integer",
+            "description": "Reference to the typeId of the parent activity type. A value of 17 means the current activity type is a parent activity type.",
+            "format": "int64"
+          }
+        }
+      }
+    }
+  },
+  "note": "Projection of the fields consumed by this app; not the complete Garmin OpenAPI document."
+}

@@ -1,0 +1,53 @@
+# Merge into Home Assistant configuration/packages. Change URL, asset_id and entity.
+rest_command:
+  lifecycle_odometer:
+    url: 'https://lifecycle.example.com/api/metrics/ingest'
+    method: POST
+    headers:
+      # secrets.yaml: lifecycle_authorization: 'Bearer YOUR_HA_INGEST_TOKEN'
+      Authorization: !secret lifecycle_authorization
+    content_type: application/json
+    payload: >-
+      {{ dict(asset_id=asset_id | int, source=entity_id,
+        external_id=timestamp, metric='km', mode='counter', profile='outdoor',
+        value=value | float, occurred_at=timestamp) | to_json }}
+
+automation:
+  - alias: Lifecycle - Xpeng odometer
+    triggers:
+      - trigger: state
+        entity_id: sensor.xpeng_g6_odometer
+    conditions:
+      - condition: template
+        value_template: >-
+          {{ trigger.to_state is not none and is_number(trigger.to_state.state) }}
+    actions:
+      - action: rest_command.lifecycle_odometer
+        data:
+          asset_id: 1
+          entity_id: '{{ trigger.entity_id }}'
+          value: '{{ trigger.to_state.state }}'
+          timestamp: '{{ trigger.to_state.last_updated.isoformat() }}'
+    mode: queued
+
+  - alias: Lifecycle - notification gateway
+    triggers:
+      - trigger: webhook
+        # secrets.yaml: lifecycle_webhook_id: 'A_LONG_RANDOM_WEBHOOK_ID'
+        webhook_id: !secret lifecycle_webhook_id
+        allowed_methods: [POST]
+        local_only: true
+    actions:
+      # Replace these placeholder notify actions with your existing HA services.
+      # Dedupe downstream using notification_id if exactly-once delivery is needed.
+      - action: notify.YOUR_TELEGRAM_SERVICE
+        data:
+          message: >-
+            Lifecycle: {{ trigger.json.name | default(trigger.json.item | default('Maintenance')) }}
+            {{ trigger.json.state | default(trigger.json.event) }}
+      - action: notify.YOUR_EMAIL_SERVICE
+        data:
+          title: Personal Asset Lifecycle Tracker
+          message: >-
+            {{ trigger.json | to_json }}
+    mode: queued
