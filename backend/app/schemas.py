@@ -42,8 +42,9 @@ class ComponentInput(Input):
     created_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
     asset_id: int | None = None
     installed_at: str | None = None
+    in_use_since: str | None = None
 
-    @field_validator('installed_at')
+    @field_validator('installed_at', 'in_use_since')
     @classmethod
     def installation_timestamp(cls, value):
         return timestamp(value) if value else None

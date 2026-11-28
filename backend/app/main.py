@@ -33,7 +33,7 @@ async def lifespan(app):
         scheduler.shutdown(wait=False)
 
 
-app = FastAPI(title='Personal Asset Lifecycle Tracker', version='0.2.2', lifespan=lifespan,
+app = FastAPI(title='Personal Asset Lifecycle Tracker', version='0.2.3', lifespan=lifespan,
               docs_url=None, redoc_url=None, openapi_url=None)
 
 
@@ -87,7 +87,7 @@ def lock(db, model, id):
 @app.get('/api/health')
 def health(db: DBSession = Depends(session)):
     db.execute(text('SELECT 1'))
-    return {'status': 'ok', 'version': os.getenv('APP_VERSION', '0.2.2')}
+    return {'status': 'ok', 'version': os.getenv('APP_VERSION', '0.2.3')}
 
 
 @app.post('/api/auth/login')
@@ -108,7 +108,11 @@ def logout(response: Response):
 @app.get('/api/state', dependencies=[Depends(authenticated)])
 def state(db: DBSession = Depends(session)):
     assets = [{**row(a), 'metrics': asset_metrics(db, a)} for a in db.scalars(select(Asset).order_by(Asset.id))]
-    components = [{**row(c), 'metrics': component_metrics(db, c)} for c in db.scalars(select(Component).order_by(Component.id))]
+    components = []
+    for c in db.scalars(select(Component).order_by(Component.id)):
+        active = db.scalar(select(Installation).where(Installation.component_id == c.id, Installation.ended_at == None))
+        components.append({**row(c), 'in_use_since': active.started_at if active else c.created_at,
+                           'metrics': component_metrics(db, c)})
     return dict(assets=assets, components=components,
                 **{m.__tablename__: [row(x) for x in db.scalars(select(m))] for m in
                    [Installation, Rule, Inventory, StockMove, Maintenance, Mapping, Notification, JobState]},
@@ -140,18 +144,20 @@ def edit_asset(id: int, body: s.AssetInput, db: DBSession = Depends(session)):
 
 @app.post('/api/components', dependencies=[Depends(authenticated)])
 def add_component(body: s.ComponentInput, db: DBSession = Depends(session)):
-    if body.asset_id is not None and 'created_at' not in body.model_fields_set:
+    if body.in_use_since is not None:
+        body.created_at = body.in_use_since
+    elif body.asset_id is not None and 'created_at' not in body.model_fields_set:
         body.created_at = get(db, Asset, body.asset_id).in_use_since
     if body.created_at > now():
         raise HTTPException(422, 'Component start date cannot be in the future')
     if body.parent_id:
         if get(db, Component, body.parent_id).retired:
             raise HTTPException(409, 'A retired component cannot be a parent')
-    component = Component(**body.model_dump(exclude={'asset_id', 'installed_at'}))
+    component = Component(**body.model_dump(exclude={'asset_id', 'installed_at', 'in_use_since'}))
     db.add(component)
     db.flush()
     if body.asset_id is not None:
-        record_installation(db, component, body.asset_id, body.installed_at or body.created_at)
+        record_installation(db, component, body.asset_id, body.in_use_since or body.installed_at or body.created_at)
     return save(db, component)
 
 
@@ -198,7 +204,7 @@ def edit_component(id: int, body: s.ComponentInput, db: DBSession = Depends(sess
     if body.created_at > now():
         raise HTTPException(422, 'Component start date cannot be in the future')
     first = db.scalar(select(Installation).where(Installation.component_id == id).order_by(Installation.started_at))
-    if first and body.created_at > first.started_at:
+    if body.in_use_since is None and first and body.created_at > first.started_at:
         raise HTTPException(422, 'In-use date cannot follow the first installation')
     parent_id, visited = body.parent_id, {id}
     while parent_id:
@@ -215,8 +221,14 @@ def edit_component(id: int, body: s.ComponentInput, db: DBSession = Depends(sess
         parent_active = db.scalar(select(Installation).where(Installation.component_id == body.parent_id, Installation.ended_at == None))
         if not parent_active or target_id != parent_active.asset_id:
             raise HTTPException(409, 'Installed parent and child must share an asset')
-    for key, value in body.model_dump(exclude={'asset_id', 'installed_at'}).items():
+    excluded = {'asset_id', 'installed_at', 'in_use_since'}
+    if body.in_use_since is not None:
+        excluded.add('created_at')
+    for key, value in body.model_dump(exclude=excluded).items():
         setattr(obj, key, value)
+    if body.in_use_since is not None:
+        edit_in_use_since(db, obj, active, target_id, body.in_use_since, first)
+        return save(db, obj)
     if 'asset_id' in body.model_fields_set:
         if target_id is None and active:
             end_installations(db, id)
@@ -226,6 +238,44 @@ def edit_component(id: int, body: s.ComponentInput, db: DBSession = Depends(sess
         elif active and body.installed_at and body.installed_at != active.started_at:
             raise HTTPException(422, 'Use Install / transfer to change installation history')
     return save(db, obj)
+
+
+def edit_in_use_since(db, component, active, asset_id, at, first):
+    if at > now():
+        raise HTTPException(422, 'In-use date cannot be in the future')
+    if asset_id is None:
+        if active:
+            end_installations(db, component.id)
+        else:
+            if first and at > first.started_at:
+                raise HTTPException(422, 'In-use date cannot follow existing installation history')
+            component.created_at = at
+        return
+    if not active or active.asset_id != asset_id:
+        if not first:
+            component.created_at = at
+        record_installation(db, component, asset_id, at)
+        return
+    if at == active.started_at:
+        return
+    history = list(db.scalars(select(Installation).where(
+        Installation.component_id == component.id, Installation.id != active.id)))
+    if any(at < (item.ended_at or item.started_at) for item in history):
+        raise HTTPException(409, 'In-use date overlaps a previous installation')
+    if component.parent_id:
+        parent = db.scalar(select(Installation).where(
+            Installation.component_id == component.parent_id, Installation.ended_at == None))
+        if not parent or parent.asset_id != asset_id or at < parent.started_at:
+            raise HTTPException(409, 'In-use date cannot precede the parent installation')
+    child_ids = select(Component.id).where(Component.parent_id == component.id)
+    child_starts = db.scalars(select(Installation.started_at).where(
+        Installation.component_id.in_(child_ids), Installation.asset_id == asset_id,
+        Installation.started_at >= active.started_at))
+    if any(start < at for start in child_starts):
+        raise HTTPException(409, 'In-use date cannot follow an installed child component')
+    active.started_at = at
+    if not history:
+        component.created_at = at
 
 
 def end_installations(db, id):

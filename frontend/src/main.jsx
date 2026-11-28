@@ -154,19 +154,10 @@ function App() {
           ),
           help: "Defaults In use since to the selected asset’s date unless you edit it.",
         }),
-        field(
-          "installed_at",
-          "Installation date/time (optional)",
-          "datetime-local",
-          {
-            optional: true,
-            help: "Leave blank to use In use since for the first installation, or now for a transfer.",
-          },
-        ),
         field("profiles", "Usage profiles", "profiles"),
         field("km", "Prior component usage · km", "number", { min: 0 }),
         field("hours", "Prior component usage · hours", "number", { min: 0 }),
-        field("created_at", "In use since", "datetime-local"),
+        field("in_use_since", "In use since", "datetime-local"),
       ],
       (v) =>
         api(
@@ -176,16 +167,18 @@ function App() {
             name: v.name,
             parent_id: v.parent_id ? Number(v.parent_id) : null,
             asset_id: v.asset_id ? Number(v.asset_id) : null,
-            installed_at: v.installed_at
-              ? new Date(v.installed_at).toISOString()
-              : null,
             profiles: v.profiles || profiles,
             offsets: {
               ...(existing?.offsets || {}),
               km: number(v.km),
               hours: number(v.hours),
             },
-            created_at: new Date(v.created_at).toISOString(),
+            in_use_since:
+              editing &&
+              v.in_use_since ===
+                localDateTime(existing.in_use_since || existing.created_at)
+                ? existing.in_use_since || existing.created_at
+                : new Date(v.in_use_since).toISOString(),
           },
         ),
       existing
@@ -195,10 +188,11 @@ function App() {
             hours: existing.offsets.hours,
             name: duplicate ? existing.name + " (copy)" : existing.name,
             asset_id: activeInstall(existing.id)?.asset_id || "",
-            installed_at: "",
-            created_at: localDateTime(existing.created_at),
+            in_use_since: localDateTime(
+              existing.in_use_since || existing.created_at,
+            ),
           }
-        : { installed_at: "" },
+        : {},
     );
   }
   function install(c) {
@@ -206,7 +200,7 @@ function App() {
       "Install or transfer " + c.name,
       [
         field("asset_id", "Asset", "select", { options: options(data.assets) }),
-        field("started_at", "Installed at", "datetime-local"),
+        field("started_at", "In use since", "datetime-local"),
       ],
       (v) =>
         api("/components/" + c.id + "/install", "POST", {
@@ -411,7 +405,7 @@ function App() {
         </nav>
         <div className="sidebar-footer">
           <span>Personal Asset Lifecycle Tracker</span>
-          <small>v0.2.2 · {data.settings.timezone}</small>
+          <small>v0.2.3 · {data.settings.timezone}</small>
           <button
             className="ghost"
             onClick={() =>
@@ -1348,7 +1342,9 @@ function FormDialog({
             // without a React change event. Read their current submitted values.
             const dates = Object.fromEntries(
               fields
-                .filter((f) => f.type === "datetime-local" || f.type === "password")
+                .filter(
+                  (f) => f.type === "datetime-local" || f.type === "password",
+                )
                 .map((f) => [f.name, submitted.get(f.name)]),
             );
             onSubmit({ ...value, ...dates });
@@ -1389,7 +1385,7 @@ function FormDialog({
                       ...(f.inheritedDates &&
                       !dateEdited &&
                       f.inheritedDates[e.target.value]
-                        ? { created_at: f.inheritedDates[e.target.value] }
+                        ? { in_use_since: f.inheritedDates[e.target.value] }
                         : {}),
                     })
                   }
@@ -1412,7 +1408,7 @@ function FormDialog({
                       ...(f.inheritedDates &&
                       !dateEdited &&
                       f.inheritedDates[e.target.value]
-                        ? { created_at: f.inheritedDates[e.target.value] }
+                        ? { in_use_since: f.inheritedDates[e.target.value] }
                         : {}),
                     })
                   }
@@ -1424,7 +1420,7 @@ function FormDialog({
                   onInput={
                     f.type === "datetime-local"
                       ? (e) => {
-                          if (f.name === "created_at") setDateEdited(true);
+                          if (f.name === "in_use_since") setDateEdited(true);
                           const inputValue = e.currentTarget.value;
                           setValue((previous) => ({
                             ...previous,
@@ -1456,7 +1452,7 @@ function FormDialog({
                     !f.optional
                   }
                   onChange={(e) => {
-                    if (f.name === "created_at") setDateEdited(true);
+                    if (f.name === "in_use_since") setDateEdited(true);
                     setValue({
                       ...value,
                       [f.name]:
