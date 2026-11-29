@@ -85,6 +85,7 @@ class RuleInput(Input):
 
 
 class InventoryInput(Input):
+    initial_quantity: float = Field(default=0, ge=0)
     name: str = Field(min_length=1, max_length=200)
     sku: str = Field(default='', max_length=100)
     minimum: float = Field(default=1, ge=0)

@@ -501,7 +501,7 @@ function App() {
         </nav>
         <div className="sidebar-footer">
           <span>Personal Asset Lifecycle Tracker</span>
-          <small>v0.5.3 · {data.settings.timezone}</small>
+          <small>v0.5.4 · {data.settings.timezone}</small>
           <button
             className="ghost"
             onClick={() =>
@@ -560,6 +560,7 @@ function App() {
                           [
                             field("name", "Item name"),
                             field("sku", "SKU / specification"),
+                            field("initial_quantity", "Initial quantity", "number", {min:0,step:"any",help:"Stock already on hand. Recorded as an Initial stock entry in History."}),
                             field("minimum", "Low stock threshold", "number", {
                               min: 0,
                             }),
@@ -569,8 +570,9 @@ function App() {
                             api("/inventory", "POST", {
                               ...v,
                               minimum: number(v.minimum),
+                              initial_quantity: number(v.initial_quantity),
                             }),
-                          { minimum: 1, unit: "pcs" },
+                          { initial_quantity:0, minimum: 1, unit: "pcs" },
                         )
                       : addReading()
               }

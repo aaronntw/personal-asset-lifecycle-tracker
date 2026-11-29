@@ -36,7 +36,7 @@ async def lifespan(app):
         scheduler.shutdown(wait=False)
 
 
-app = FastAPI(title='Personal Asset Lifecycle Tracker', version='0.5.3', lifespan=lifespan,
+app = FastAPI(title='Personal Asset Lifecycle Tracker', version='0.5.4', lifespan=lifespan,
               docs_url=None, redoc_url=None, openapi_url=None)
 app.include_router(pictures_router)
 
@@ -91,7 +91,7 @@ def lock(db, model, id):
 @app.get('/api/health')
 def health(db: DBSession = Depends(session)):
     db.execute(text('SELECT 1'))
-    return {'status': 'ok', 'version': os.getenv('APP_VERSION', '0.5.3')}
+    return {'status': 'ok', 'version': os.getenv('APP_VERSION', '0.5.4')}
 
 
 @app.post('/api/auth/login')
@@ -445,7 +445,12 @@ def edit_rule(id: int, body: s.RuleInput, db: DBSession = Depends(session)):
 
 @app.post('/api/inventory', dependencies=[Depends(authenticated)])
 def add_inventory(body: s.InventoryInput, db: DBSession = Depends(session)):
-    return save(db, Inventory(**body.model_dump()))
+    item = Inventory(**body.model_dump(exclude={'initial_quantity'}), quantity=0)
+    db.add(item)
+    db.flush()
+    if body.initial_quantity:
+        stock_move(db, item.id, body.initial_quantity, 0, 'Initial stock')
+    return save(db, item)
 
 
 def stock_move(db, id, delta, cost, note, occurred_at=None):
