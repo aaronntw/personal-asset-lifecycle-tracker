@@ -804,3 +804,11 @@ input[type="checkbox"] {
 .sub-components ul { margin:.4rem 0; padding-left:1.3rem; }
 .sub-components li { margin:.2rem 0; }
 .record-primary .record-open { width:100%; }
+
+.record-history { grid-column:1 / -1; font-size:.8rem; border-top:1px solid #edf2f0; padding-top:.4rem; min-width:0; }
+.record-history summary { cursor:pointer; color:#536e62; }
+.record-history ol { list-style:none; padding:0; margin:.4rem 0; max-height:22rem; overflow:auto; }
+.record-history li { border-top:1px solid #edf2f0; padding:.55rem .2rem; overflow-wrap:anywhere; }
+.record-history li > div { display:flex; flex-wrap:wrap; gap:.3rem 1rem; align-items:baseline; }
+.record-history time { color:#536e62; }
+.record-history .component-notes { margin:.25rem 0 0; }

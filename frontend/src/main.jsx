@@ -6,6 +6,7 @@ import { componentList, assignedComponents } from "./components";
 import { assetTemplates } from "./templates";
 import { assetList } from "./filters";
 import CollectionView from "./CollectionView";
+import ComponentHistory from "./ComponentHistory";
 
 const pages = [
   "Overview",
@@ -500,7 +501,7 @@ function App() {
         </nav>
         <div className="sidebar-footer">
           <span>Personal Asset Lifecycle Tracker</span>
-          <small>v0.5.2 · {data.settings.timezone}</small>
+          <small>v0.5.3 · {data.settings.timezone}</small>
           <button
             className="ghost"
             onClick={() =>
@@ -717,7 +718,7 @@ function App() {
                 <button className="ghost" onClick={() => setComponentFilters({asset:"all",type:[],status:"active",sort:"upcoming",direction:"asc"})}>Reset</button>
               </div>
               <small className="component-count">{componentList(data, componentFilters).length} of {data.components.length} components · Next upcoming uses care-rule progress; ascending shows the most urgent first. No known due rule stays last.</small>
-              <CollectionView key="components" items={componentList(data,componentFilters)} kind="components" getSummary={c => recordSummary(c,"components")} onLog={c => log(c)} groups={{asset:{label:"Assigned asset",value:c => assetName(activeInstall(c.id)?.asset_id)},type:{label:"Component type",value:c => c.component_type}}}
+              <CollectionView renderHistory={c => <ComponentHistory componentId={c.id} events={data.maintenance} date={date}/>} key="components" items={componentList(data,componentFilters)} kind="components" getSummary={c => recordSummary(c,"components")} onLog={c => log(c)} groups={{asset:{label:"Assigned asset",value:c => assetName(activeInstall(c.id)?.asset_id)},type:{label:"Component type",value:c => c.component_type}}}
                 renderMenu={c => <>{!c.retired && <><button className="ghost" onClick={() => addComponent(c)}>Edit component</button><button className="ghost" onClick={() => addComponent(c,true)}>Duplicate</button><button className="ghost" onClick={() => install(c)}>Install / transfer</button><button className="ghost" onClick={() => rule(c)}>Add rule</button></>}<button className="ghost" onClick={() => log(c,null,"delete")}>Delete component</button></>}
                 renderDetail={c => (
                 <section
@@ -738,6 +739,7 @@ function App() {
                   </div>
                   {pictureGallery(c,"components")}
                   <SubComponents items={assignedComponents(data,c,"components")} label="Sub-components"/>
+                  <ComponentHistory componentId={c.id} events={data.maintenance} date={date}/>
                   {c.notes && <details className="component-rules"><summary>Notes</summary><p className="component-notes">{c.notes}</p></details>}
                   <div className="component-metrics">
                     {[...new Set([...(data.assets.find(a => a.id === activeInstall(c.id)?.asset_id)?.tracked_metrics || []), "days"])].map((m) => (

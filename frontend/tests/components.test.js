@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {componentList, assignedComponents} from '../src/components.js';
+import {componentList, assignedComponents, componentHistory} from '../src/components.js';
 const data = {
   components: [
     {id:1,name:'Chain',component_type:'Drivetrain',retired:false},
@@ -56,4 +56,18 @@ test('sub-components follow current installations and direct parent relationship
   assert.deepEqual(children(1,'components'),[2,5]);
   assert.deepEqual(children(2,'components'),[4]);
   assert.deepEqual(children(4,'components'),[]);
+});
+
+test('component care history includes only its own dated events, newest first', () => {
+  const events=[
+    {id:1,component_id:1,action:'inspect',created_at:'2025-01-02T08:00:00+08:00'},
+    {id:2,component_id:2,action:'replace',created_at:'2026-01-01T00:00:00Z'},
+    {id:3,component_id:1,action:'replace',created_at:'2025-01-02T00:00:00Z'},
+    {id:4,component_id:1,action:'service',created_at:'2024-01-01T00:00:00Z'},
+    {id:5,component_id:1,action:'remove',created_at:'2025-02-01T00:00:00Z'},
+  ];
+  assert.deepEqual(componentHistory(events,1).map(e => e.id),[5,3,1,4]);
+  assert.deepEqual(componentHistory(events,2).map(e => e.id),[2]);
+  assert.deepEqual(componentHistory(events,999),[]);
+  assert.deepEqual(events.map(e => e.id),[1,2,3,4,5]);
 });

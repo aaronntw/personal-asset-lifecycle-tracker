@@ -23,7 +23,7 @@ function DetailDrawer({title,onClose,children}) {
   </div>;
 }
 
-export default function CollectionView({items,kind,getSummary,onLog,renderMenu,renderDetail,groups={}}) {
+export default function CollectionView({items,kind,getSummary,onLog,renderMenu,renderDetail,renderHistory,groups={}}) {
   const [search,setSearch]=useState(''), [page,setPage]=useState(0),[size,setSize]=useState(25),[group,setGroup]=useState(''),[selected,setSelected]=useState(null);
   const [view,setView]=useState(() => {try{return localStorage.getItem(`lifecycle-${kind}-view`)==='grid'?'grid':'list';}catch{return 'list';}});
   const ids=items.map(i => i.id).join(',');
@@ -57,6 +57,7 @@ export default function CollectionView({items,kind,getSummary,onLog,renderMenu,r
         <div className="record-actions">{!s.retired && <button className="secondary" onClick={() => onLog(item)}>Log care</button>}
           <details className="record-menu"><summary aria-label={`Actions for ${s.name}`}>⋯</summary><div onClick={e => {if(e.target.closest('button')) e.currentTarget.parentElement.open=false;}}><button className="ghost" onClick={() => setSelected(item.id)}>View details</button>{renderMenu(item)}</div></details>
         </div>
+        {renderHistory?.(item)}
       </article>)}
     </div></section>)}
     <div className="pagination"><label>Per page<select value={size} onChange={e => setSize(Number(e.target.value))}>{[10,25,50].map(n => <option key={n}>{n}</option>)}</select></label><button className="secondary" disabled={current===0} onClick={() => setPage(current-1)}>Previous</button><span>Page {current+1} of {pages}</span><button className="secondary" disabled={current>=pages-1} onClick={() => setPage(current+1)}>Next</button></div>

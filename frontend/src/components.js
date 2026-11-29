@@ -28,3 +28,8 @@ export function assignedComponents(data, item, scope) {
   return data.components.filter(c => !c.retired && (scope === 'assets' ? installed.has(c.id) : c.parent_id === item.id))
     .sort((a,b) => a.name.localeCompare(b.name, undefined, {numeric:true, sensitivity:'base'}) || a.id-b.id);
 }
+
+export function componentHistory(events, componentId) {
+  return events.filter(e => e.component_id === componentId).slice()
+    .sort((a,b) => new Date(b.created_at)-new Date(a.created_at) || b.id-a.id);
+}
