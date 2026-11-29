@@ -36,7 +36,7 @@ async def lifespan(app):
         scheduler.shutdown(wait=False)
 
 
-app = FastAPI(title='Personal Asset Lifecycle Tracker', version='0.5.1', lifespan=lifespan,
+app = FastAPI(title='Personal Asset Lifecycle Tracker', version='0.5.2', lifespan=lifespan,
               docs_url=None, redoc_url=None, openapi_url=None)
 app.include_router(pictures_router)
 
@@ -91,7 +91,7 @@ def lock(db, model, id):
 @app.get('/api/health')
 def health(db: DBSession = Depends(session)):
     db.execute(text('SELECT 1'))
-    return {'status': 'ok', 'version': os.getenv('APP_VERSION', '0.5.1')}
+    return {'status': 'ok', 'version': os.getenv('APP_VERSION', '0.5.2')}
 
 
 @app.post('/api/auth/login')
@@ -179,6 +179,8 @@ def edit_asset_rule(id: int, body: s.AssetRuleInput, db: DBSession = Depends(ses
 @app.post('/api/assets/{id}/maintenance', dependencies=[Depends(authenticated)])
 def asset_maintenance(id: int, body: s.AssetMaintenanceInput, db: DBSession = Depends(session)):
     asset = lock(db,Asset,id)
+    if body.action == 'inspect' and body.inventory_id is not None:
+        raise HTTPException(422,'Inspections cannot consume inventory; use service or replacement when stock is used')
     if body.action == 'delete':
         if body.confirm_name != asset.name:
             raise HTTPException(422,'Type the asset name exactly to confirm permanent deletion')
@@ -487,6 +489,8 @@ def validate_lifecycle_end(db, component, at):
 @app.post('/api/components/{id}/maintenance', dependencies=[Depends(authenticated)])
 def maintenance(id: int, body: s.MaintenanceInput, db: DBSession = Depends(session)):
     component = lock(db, Component, id)
+    if body.action == 'inspect' and body.inventory_id is not None:
+        raise HTTPException(422,'Inspections cannot consume inventory; use service or replacement when stock is used')
     if body.action == 'delete':
         if body.confirm_name != component.name:
             raise HTTPException(422, 'Type the component name exactly to confirm permanent deletion')

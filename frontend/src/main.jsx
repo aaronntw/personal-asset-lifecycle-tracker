@@ -323,11 +323,11 @@ function App() {
         }),
         field("occurred_at", "Performed at", "datetime-local", {showWhen:v => v.action !== "delete", max:localDateTime(new Date()), help:"Defaults to now. For replacement, this is when the old component stopped and the replacement started."}),
         field("inventory_id", "Consume spare stock", "select", {
-          showWhen: v => !["remove", "delete"].includes(v.action),
-          options: options(data.inventory, true),
+          showWhen: v => ["service", "replace"].includes(v.action),
+          options: [{value:"",label:"Do not use inventory"}, ...options(data.inventory)],
         }),
         field("quantity", "Quantity used", "number", {
-          showWhen: v => !["remove", "delete"].includes(v.action),
+          showWhen: v => ["service", "replace"].includes(v.action) && !!v.inventory_id,
           min: 0.001,
           step: "any",
         }),
@@ -345,7 +345,7 @@ function App() {
           occurred_at: v.action === "delete" || v.occurred_at === defaultPerformed ? null : new Date(v.occurred_at).toISOString(),
           confirm_name: v.action === "delete" ? v.confirm_name : null,
           rule_id: ruleState?.id || null,
-          inventory_id: !["remove", "delete"].includes(v.action) && v.inventory_id ? Number(v.inventory_id) : null,
+          inventory_id: ["service", "replace"].includes(v.action) && v.inventory_id ? Number(v.inventory_id) : null,
           quantity: number(v.quantity),
           replacement_name: v.replacement_name || null,
           cost: ["remove", "delete"].includes(v.action) ? 0 : number(v.cost),
@@ -367,14 +367,14 @@ function App() {
       field("action","Action","select",{options:r ? [r.action] : [{value:"inspect",label:"Inspection"},{value:"replace",label:"Replacement"},{value:"delete",label:"Delete permanently"}]}),
       field("confirm_name","Confirm permanent deletion: type " + a.name,"text",{showWhen:v => v.action === "delete",help:deletionHelp}),
       field("occurred_at","Performed at","datetime-local",{showWhen:v => v.action !== "delete",max:localDateTime(new Date()),help:"Choose when this care was actually performed. The selected rule uses this date as its baseline."}),
-      field("inventory_id","Consume spare stock","select",{showWhen:v => v.action !== "delete",options:options(data.inventory,true)}),
-      field("quantity","Quantity used","number",{showWhen:v => v.action !== "delete",min:.001}),
+      field("inventory_id","Consume spare stock","select",{showWhen:v => ["service","replace"].includes(v.action),options:[{value:"",label:"Do not use inventory"},...options(data.inventory)]}),
+      field("quantity","Quantity used","number",{showWhen:v => ["service","replace"].includes(v.action) && !!v.inventory_id,min:.001}),
       field("cost","Cost · MYR","number",{showWhen:v => v.action !== "delete",min:0}),
       field("note","Notes","textarea",{showWhen:v => v.action !== "delete",help:"This records care for the asset. Its original In use since date and installed components are retained. A selected care rule restarts its interval."}),
     ],v => api(`/assets/${a.id}/maintenance`,"POST",{
       action:v.action, confirm_name:v.action === "delete" ? v.confirm_name : null,
       occurred_at:v.action === "delete" || v.occurred_at === defaultPerformed ? null : new Date(v.occurred_at).toISOString(),
-      rule_id:r?.id || null, inventory_id:v.action !== "delete" && v.inventory_id ? Number(v.inventory_id) : null,
+      rule_id:r?.id || null, inventory_id:["service","replace"].includes(v.action) && v.inventory_id ? Number(v.inventory_id) : null,
       quantity:number(v.quantity),cost:v.action === "delete" ? 0 : number(v.cost),note:v.note || "",
     }),{action:initialAction || r?.action || "inspect",quantity:1,occurred_at:defaultPerformed});
   }
@@ -500,7 +500,7 @@ function App() {
         </nav>
         <div className="sidebar-footer">
           <span>Personal Asset Lifecycle Tracker</span>
-          <small>v0.5.1 · {data.settings.timezone}</small>
+          <small>v0.5.2 · {data.settings.timezone}</small>
           <button
             className="ghost"
             onClick={() =>
