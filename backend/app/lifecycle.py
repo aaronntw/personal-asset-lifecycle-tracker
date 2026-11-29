@@ -114,6 +114,11 @@ def asset_rule_status(db, rule):
 
 def component_metrics(db, component, until=None):
     until = until or now()
+    if component.retired:
+        replaced = db.scalar(select(Maintenance.created_at).where(Maintenance.component_id == component.id,
+            Maintenance.action == 'replace').order_by(Maintenance.created_at))
+        if replaced:
+            until = min(until,replaced)
     result = dict(component.offsets)
     for install in db.scalars(select(Installation).where(Installation.component_id == component.id)):
         end = min(install.ended_at or until, until)
@@ -129,7 +134,7 @@ def rule_status(db, rule):
     current = component_metrics(db, component)
     maintenance = db.scalar(select(Maintenance).where(
         Maintenance.component_id == component.id, Maintenance.rule_id == rule.id,
-        Maintenance.action == 'service').order_by(Maintenance.created_at.desc()))
+        Maintenance.action == 'service').order_by(Maintenance.created_at.desc(),Maintenance.id.desc()))
     baseline = component_metrics(db, component, maintenance.created_at) if maintenance else {}
     value = current.get(rule.metric, 0) - baseline.get(rule.metric, 0)
     stale = False

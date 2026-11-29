@@ -285,6 +285,7 @@ function App() {
     );
   }
   function log(c, ruleState, initialAction) {
+    const defaultPerformed = localDateTime(new Date());
     const action = initialAction || ruleState?.action || "inspect";
     form(
       action === "replace" ? "Replace " + c.name : "Log care for " + c.name,
@@ -294,6 +295,7 @@ function App() {
             {value: "inspect", label: "Inspection"}, {value: "replace", label: "Replacement"},
             {value: "remove", label: "Remove from asset (keep history)"}, {value: "delete", label: "Delete permanently"}],
         }),
+        field("occurred_at", "Performed at", "datetime-local", {showWhen:v => v.action !== "delete", max:localDateTime(new Date()), help:"Defaults to now. For replacement, this is when the old component stopped and the replacement started."}),
         field("inventory_id", "Consume spare stock", "select", {
           showWhen: v => !["remove", "delete"].includes(v.action),
           options: options(data.inventory, true),
@@ -314,6 +316,7 @@ function App() {
       (v) =>
         api("/components/" + c.id + "/maintenance", "POST", {
           action: v.action,
+          occurred_at: v.action === "delete" || v.occurred_at === defaultPerformed ? null : new Date(v.occurred_at).toISOString(),
           confirm_name: v.action === "delete" ? v.confirm_name : null,
           rule_id: ruleState?.id || null,
           inventory_id: !["remove", "delete"].includes(v.action) && v.inventory_id ? Number(v.inventory_id) : null,
@@ -322,20 +325,22 @@ function App() {
           cost: ["remove", "delete"].includes(v.action) ? 0 : number(v.cost),
           note: v.note || "",
         }),
-      { action, quantity: 1 },
+      { action, quantity: 1, occurred_at:defaultPerformed },
     );
   }
   function recordBattery(a) {
     form("Record battery level for " + a.name,[field("value","Battery level · %","number",{min:0,max:100}),field("occurred_at","Measured at","datetime-local")],v => api("/readings","POST",{asset_id:a.id,source:"manual-battery",external_id:crypto.randomUUID(),metric:"condition",mode:"gauge",profile:"manual",value:number(v.value),occurred_at:new Date(v.occurred_at).toISOString()}));
   }
   function logAsset(a, r) {
+    const defaultPerformed = localDateTime(new Date());
     form("Log care for " + a.name, [
       field("action","Action","select",{options:r ? [r.action] : ["inspect","replace"]}),
+      field("occurred_at","Performed at","datetime-local",{max:localDateTime(new Date()),help:"Choose when this care was actually performed. The selected rule uses this date as its baseline."}),
       field("inventory_id","Consume spare stock","select",{options:options(data.inventory,true)}),
       field("quantity","Quantity used","number",{min:.001}),
       field("cost","Cost · MYR","number",{min:0}),
       field("note","Notes","textarea",{help:"This records care for the asset. Its original In use since date and installed components are retained. A selected care rule restarts its interval."}),
-    ],v => api(`/assets/${a.id}/maintenance`,"POST",{action:v.action, rule_id:r?.id || null, inventory_id:v.inventory_id ? Number(v.inventory_id) : null,quantity:number(v.quantity),cost:number(v.cost),note:v.note || ""}),{action:r?.action || "inspect",quantity:1});
+    ],v => api(`/assets/${a.id}/maintenance`,"POST",{action:v.action, occurred_at:v.occurred_at === defaultPerformed ? null : new Date(v.occurred_at).toISOString(), rule_id:r?.id || null, inventory_id:v.inventory_id ? Number(v.inventory_id) : null,quantity:number(v.quantity),cost:number(v.cost),note:v.note || ""}),{action:r?.action || "inspect",quantity:1,occurred_at:defaultPerformed});
   }
   function addReading() {
     form(
@@ -459,7 +464,7 @@ function App() {
         </nav>
         <div className="sidebar-footer">
           <span>Personal Asset Lifecycle Tracker</span>
-          <small>v0.4.0 · {data.settings.timezone}</small>
+          <small>v0.4.1 · {data.settings.timezone}</small>
           <button
             className="ghost"
             onClick={() =>
@@ -643,7 +648,7 @@ function App() {
                   <p>{a.notes || "No notes yet."}</p>
                   <div className="actions"><button className="secondary" onClick={() => rule(a,null,"asset")}>Add care rule</button><button className="secondary" onClick={() => logAsset(a)}>Log care</button>{(a.template === "smart_sensor" || a.battery_type || a.ha_battery_entity) && <button className="secondary" onClick={() => recordBattery(a)}>Record battery level</button>}</div>
                   <RuleList statuses={data.statuses.filter(r => r.scope === "asset" && r.asset_id === a.id)} onLog={r => logAsset(a,r)} onEdit={r => rule(a,data.asset_rules.find(x => x.id === r.id),"asset")} empty="Add a care rule directly to this asset; components are optional."/>
-                  <details className="component-rules"><summary>Care history ({data.asset_maintenance.filter(m => m.asset_id === a.id).length})</summary>{data.asset_maintenance.filter(m => m.asset_id === a.id).slice().reverse().map(m => <p key={m.id}>{m.action} · {date(m.created_at)} · MYR {fmt(m.cost)}<small>{m.note}</small></p>)}</details>
+                  <details className="component-rules"><summary>Care history ({data.asset_maintenance.filter(m => m.asset_id === a.id).length})</summary>{data.asset_maintenance.filter(m => m.asset_id === a.id).slice().sort((a,b) => b.created_at.localeCompare(a.created_at) || b.id-a.id).map(m => <p key={m.id}>{m.action} · {date(m.created_at)} · MYR {fmt(m.cost)}<small>{m.note}</small></p>)}</details>
                   <p className="muted">In use since {date(a.in_use_since)}</p>
                   {a.garmin_enabled && <>
                   <small>Garmin: {a.garmin.activities} activities · {fmt(a.garmin.km)} km · {fmt(a.garmin.hours)} hours ({a.time_basis} time). Opening usage is added separately.</small>
@@ -1188,7 +1193,7 @@ function App() {
                 <h2>Stock movement & purchases</h2>
                 {data.stock_moves
                   .slice()
-                  .reverse()
+                  .sort((a,b) => b.created_at.localeCompare(a.created_at) || b.id-a.id)
                   .map((m) => (
                     <p key={m.id}>
                       <b>

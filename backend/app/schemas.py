@@ -95,7 +95,16 @@ class AssetRuleInput(RuleInput):
     asset_id: int
 
 
-class AssetMaintenanceInput(Input):
+class DatedMaintenanceInput(Input):
+    occurred_at: str | None = None
+
+    @field_validator('occurred_at')
+    @classmethod
+    def performed_timestamp(cls, value):
+        return timestamp(value) if value is not None else None
+
+
+class AssetMaintenanceInput(DatedMaintenanceInput):
     rule_id: int | None = None
     action: Literal['service', 'replace', 'inspect'] = 'inspect'
     note: str = Field(default='', max_length=4000)
@@ -117,7 +126,7 @@ class StockInput(Input):
     note: str = Field(default='', max_length=2000)
 
 
-class MaintenanceInput(Input):
+class MaintenanceInput(DatedMaintenanceInput):
     rule_id: int | None = None
     action: Literal['service', 'replace', 'inspect', 'remove', 'delete']
     confirm_name: str | None = Field(default=None, max_length=200)

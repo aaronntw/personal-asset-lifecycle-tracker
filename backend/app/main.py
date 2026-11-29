@@ -35,7 +35,7 @@ async def lifespan(app):
         scheduler.shutdown(wait=False)
 
 
-app = FastAPI(title='Personal Asset Lifecycle Tracker', version='0.4.0', lifespan=lifespan,
+app = FastAPI(title='Personal Asset Lifecycle Tracker', version='0.4.1', lifespan=lifespan,
               docs_url=None, redoc_url=None, openapi_url=None)
 
 
@@ -89,7 +89,7 @@ def lock(db, model, id):
 @app.get('/api/health')
 def health(db: DBSession = Depends(session)):
     db.execute(text('SELECT 1'))
-    return {'status': 'ok', 'version': os.getenv('APP_VERSION', '0.4.0')}
+    return {'status': 'ok', 'version': os.getenv('APP_VERSION', '0.4.1')}
 
 
 @app.post('/api/auth/login')
@@ -176,6 +176,7 @@ def edit_asset_rule(id: int, body: s.AssetRuleInput, db: DBSession = Depends(ses
 @app.post('/api/assets/{id}/maintenance', dependencies=[Depends(authenticated)])
 def asset_maintenance(id: int, body: s.AssetMaintenanceInput, db: DBSession = Depends(session)):
     asset = lock(db,Asset,id)
+    at = care_timestamp(body.occurred_at,asset.in_use_since)
     if body.rule_id:
         rule = get(db,AssetRule,body.rule_id)
         if rule.asset_id != id or rule.action != body.action:
@@ -183,8 +184,8 @@ def asset_maintenance(id: int, body: s.AssetMaintenanceInput, db: DBSession = De
     elif body.action == 'service':
         raise HTTPException(422,'Choose the care rule to reset')
     if body.inventory_id:
-        stock_move(db,body.inventory_id,-body.quantity,0,'Asset care: '+asset.name)
-    event = AssetMaintenance(asset_id=id,rule_id=body.rule_id,action=body.action,note=body.note,cost=body.cost)
+        stock_move(db,body.inventory_id,-body.quantity,0,'Asset care: '+asset.name,at)
+    event = AssetMaintenance(asset_id=id,rule_id=body.rule_id,action=body.action,note=body.note,cost=body.cost,created_at=at)
     db.add(event)
     db.flush()
     evaluate(db)
@@ -375,12 +376,13 @@ def edit_in_use_since(db, component, active, asset_id, at, first):
         component.created_at = at
 
 
-def end_installations(db, id):
+def end_installations(db, id, at=None):
+    at = at or now()
     children = list(db.scalars(select(Component).where(Component.parent_id == id)))
     if any(db.scalar(select(Installation.id).where(Installation.component_id == c.id, Installation.ended_at == None)) for c in children):
         raise HTTPException(409, 'Remove child components first')
     for previous in db.scalars(select(Installation).where(Installation.component_id == id, Installation.ended_at == None)):
-        previous.ended_at = now()
+        previous.ended_at = at
 
 
 @app.post('/api/components/{id}/remove', dependencies=[Depends(authenticated)])
@@ -416,12 +418,12 @@ def add_inventory(body: s.InventoryInput, db: DBSession = Depends(session)):
     return save(db, Inventory(**body.model_dump()))
 
 
-def stock_move(db, id, delta, cost, note):
+def stock_move(db, id, delta, cost, note, occurred_at=None):
     item = lock(db, Inventory, id)
     if item.quantity + delta < 0:
         raise HTTPException(409, 'Insufficient stock')
     item.quantity += delta
-    db.add(StockMove(inventory_id=id, delta=delta, cost=cost, note=note))
+    db.add(StockMove(inventory_id=id, delta=delta, cost=cost, note=note, created_at=occurred_at or now()))
     return item
 
 
@@ -429,6 +431,29 @@ def stock_move(db, id, delta, cost, note):
 def adjust_stock(id: int, body: s.StockInput, db: DBSession = Depends(session)):
     item = stock_move(db, id, body.delta, body.cost, body.note)
     return save(db, item)
+
+
+def care_timestamp(value, start):
+    at = value or now()
+    if at > now():
+        raise HTTPException(422,'Performed at cannot be in the future')
+    if at < start:
+        raise HTTPException(422,'Performed at cannot precede In use since')
+    return at
+
+
+def validate_lifecycle_end(db, component, at):
+    # Replacing in the current installation is safe to backdate. Earlier
+    # transfers, removals or later care records must not silently be rewritten.
+    for installation in db.scalars(select(Installation).where(Installation.component_id == component.id)):
+        if at < (installation.ended_at or installation.started_at):
+            raise HTTPException(409,'Performed at precedes later installation/removal history; choose a date after that history')
+    if db.scalar(select(Maintenance.id).where(Maintenance.component_id == component.id,Maintenance.created_at > at)):
+        raise HTTPException(409,'Component has care records after this date; replacement/removal would conflict with that history')
+    child_ids = select(Component.id).where(Component.parent_id == component.id)
+    if db.scalar(select(Installation.id).where(Installation.component_id.in_(child_ids),
+        (Installation.ended_at == None) | (Installation.ended_at > at))):
+        raise HTTPException(409,'Remove or replace child components before the chosen date')
 
 
 @app.post('/api/components/{id}/maintenance', dependencies=[Depends(authenticated)])
@@ -455,10 +480,13 @@ def maintenance(id: int, body: s.MaintenanceInput, db: DBSession = Depends(sessi
         return {'deleted_id': id}
     if component.retired:
         raise HTTPException(409, 'Component is already retired')
+    at = care_timestamp(body.occurred_at,component.created_at)
+    if body.action in ('replace','remove'):
+        validate_lifecycle_end(db,component,at)
     if body.action == 'remove':
         if body.rule_id or body.inventory_id or body.cost:
             raise HTTPException(422, 'Removal cannot consume stock, reset a rule or record a cost')
-        end_installations(db, id)
+        end_installations(db, id,at)
     if body.rule_id:
         rule = get(db, Rule, body.rule_id)
         if rule.component_id != id or rule.action != body.action:
@@ -466,8 +494,8 @@ def maintenance(id: int, body: s.MaintenanceInput, db: DBSession = Depends(sessi
     if body.action == 'service' and not body.rule_id:
         raise HTTPException(422, 'Choose the service rule to reset')
     if body.inventory_id:
-        stock_move(db, body.inventory_id, -body.quantity, 0, 'Maintenance: ' + component.name)
-    event = Maintenance(component_id=id, rule_id=body.rule_id, action=body.action, note=body.note, cost=body.cost)
+        stock_move(db, body.inventory_id, -body.quantity, 0, 'Maintenance: ' + component.name,at)
+    event = Maintenance(component_id=id, rule_id=body.rule_id, action=body.action, note=body.note, cost=body.cost,created_at=at)
     db.add(event)
     db.flush()
     replacement_id = None
