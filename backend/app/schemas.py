@@ -106,7 +106,8 @@ class DatedMaintenanceInput(Input):
 
 class AssetMaintenanceInput(DatedMaintenanceInput):
     rule_id: int | None = None
-    action: Literal['service', 'replace', 'inspect'] = 'inspect'
+    action: Literal['service', 'replace', 'inspect', 'delete'] = 'inspect'
+    confirm_name: str | None = Field(default=None, max_length=200)
     note: str = Field(default='', max_length=4000)
     cost: float = Field(default=0, ge=0)
     inventory_id: int | None = None

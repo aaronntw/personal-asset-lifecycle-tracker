@@ -68,7 +68,7 @@ function App() {
     try {
       const result = await fn();
       setDialog(null);
-      setNotice(result?.sync_report ? `Imported ${result.imported} activities. ${result.sync_report.unassigned} active activities remain unassigned.` : result?.deleted_id ? "Component permanently deleted" : message);
+      setNotice(result?.sync_report ? `Imported ${result.imported} activities. ${result.sync_report.unassigned} active activities remain unassigned.` : result?.deleted_id ? (result.deleted_type === "asset" ? "Asset permanently deleted" : "Component permanently deleted") : message);
       await load();
     } catch (e) {
       setError(e.message);
@@ -331,16 +331,26 @@ function App() {
   function recordBattery(a) {
     form("Record battery level for " + a.name,[field("value","Battery level · %","number",{min:0,max:100}),field("occurred_at","Measured at","datetime-local")],v => api("/readings","POST",{asset_id:a.id,source:"manual-battery",external_id:crypto.randomUUID(),metric:"condition",mode:"gauge",profile:"manual",value:number(v.value),occurred_at:new Date(v.occurred_at).toISOString()}));
   }
-  function logAsset(a, r) {
+  function logAsset(a, r, initialAction) {
     const defaultPerformed = localDateTime(new Date());
+    const linked = [...new Set(data.installations.filter(i => i.asset_id === a.id).map(i => i.component_id))];
+    const deletionHelp = linked.length
+      ? `This asset has installation history for ${linked.length} component(s), including removed/retired parts: ${linked.slice(0,10).map(componentName).join(", ")}${linked.length > 10 ? ", …" : ""}. Delete those linked components first, or keep the asset to preserve their histories. Removing a component from the asset alone keeps its historical reference.`
+      : "Permanently deletes this asset, its care rules, maintenance history, sensor readings, device states and gear mappings. Imported Garmin activities are kept as unassigned. Inventory and stock records are kept.";
     form("Log care for " + a.name, [
-      field("action","Action","select",{options:r ? [r.action] : ["inspect","replace"]}),
-      field("occurred_at","Performed at","datetime-local",{max:localDateTime(new Date()),help:"Choose when this care was actually performed. The selected rule uses this date as its baseline."}),
-      field("inventory_id","Consume spare stock","select",{options:options(data.inventory,true)}),
-      field("quantity","Quantity used","number",{min:.001}),
-      field("cost","Cost · MYR","number",{min:0}),
-      field("note","Notes","textarea",{help:"This records care for the asset. Its original In use since date and installed components are retained. A selected care rule restarts its interval."}),
-    ],v => api(`/assets/${a.id}/maintenance`,"POST",{action:v.action, occurred_at:v.occurred_at === defaultPerformed ? null : new Date(v.occurred_at).toISOString(), rule_id:r?.id || null, inventory_id:v.inventory_id ? Number(v.inventory_id) : null,quantity:number(v.quantity),cost:number(v.cost),note:v.note || ""}),{action:r?.action || "inspect",quantity:1,occurred_at:defaultPerformed});
+      field("action","Action","select",{options:r ? [r.action] : [{value:"inspect",label:"Inspection"},{value:"replace",label:"Replacement"},{value:"delete",label:"Delete permanently"}]}),
+      field("confirm_name","Confirm permanent deletion: type " + a.name,"text",{showWhen:v => v.action === "delete",help:deletionHelp}),
+      field("occurred_at","Performed at","datetime-local",{showWhen:v => v.action !== "delete",max:localDateTime(new Date()),help:"Choose when this care was actually performed. The selected rule uses this date as its baseline."}),
+      field("inventory_id","Consume spare stock","select",{showWhen:v => v.action !== "delete",options:options(data.inventory,true)}),
+      field("quantity","Quantity used","number",{showWhen:v => v.action !== "delete",min:.001}),
+      field("cost","Cost · MYR","number",{showWhen:v => v.action !== "delete",min:0}),
+      field("note","Notes","textarea",{showWhen:v => v.action !== "delete",help:"This records care for the asset. Its original In use since date and installed components are retained. A selected care rule restarts its interval."}),
+    ],v => api(`/assets/${a.id}/maintenance`,"POST",{
+      action:v.action, confirm_name:v.action === "delete" ? v.confirm_name : null,
+      occurred_at:v.action === "delete" || v.occurred_at === defaultPerformed ? null : new Date(v.occurred_at).toISOString(),
+      rule_id:r?.id || null, inventory_id:v.action !== "delete" && v.inventory_id ? Number(v.inventory_id) : null,
+      quantity:number(v.quantity),cost:v.action === "delete" ? 0 : number(v.cost),note:v.note || "",
+    }),{action:initialAction || r?.action || "inspect",quantity:1,occurred_at:defaultPerformed});
   }
   function addReading() {
     form(
@@ -464,7 +474,7 @@ function App() {
         </nav>
         <div className="sidebar-footer">
           <span>Personal Asset Lifecycle Tracker</span>
-          <small>v0.4.1 · {data.settings.timezone}</small>
+          <small>v0.4.2 · {data.settings.timezone}</small>
           <button
             className="ghost"
             onClick={() =>
@@ -646,7 +656,7 @@ function App() {
                   <small>{[a.location,a.model,a.battery_type && `Battery: ${a.battery_type}`].filter(Boolean).join(" · ")}</small>
                   <DeviceStatus asset={a} date={date}/>
                   <p>{a.notes || "No notes yet."}</p>
-                  <div className="actions"><button className="secondary" onClick={() => rule(a,null,"asset")}>Add care rule</button><button className="secondary" onClick={() => logAsset(a)}>Log care</button>{(a.template === "smart_sensor" || a.battery_type || a.ha_battery_entity) && <button className="secondary" onClick={() => recordBattery(a)}>Record battery level</button>}</div>
+                  <div className="actions"><button className="secondary" onClick={() => rule(a,null,"asset")}>Add care rule</button><button className="secondary" onClick={() => logAsset(a)}>Log care</button><button className="ghost" onClick={() => logAsset(a,null,"delete")}>Delete asset</button>{(a.template === "smart_sensor" || a.battery_type || a.ha_battery_entity) && <button className="secondary" onClick={() => recordBattery(a)}>Record battery level</button>}</div>
                   <RuleList statuses={data.statuses.filter(r => r.scope === "asset" && r.asset_id === a.id)} onLog={r => logAsset(a,r)} onEdit={r => rule(a,data.asset_rules.find(x => x.id === r.id),"asset")} empty="Add a care rule directly to this asset; components are optional."/>
                   <details className="component-rules"><summary>Care history ({data.asset_maintenance.filter(m => m.asset_id === a.id).length})</summary>{data.asset_maintenance.filter(m => m.asset_id === a.id).slice().sort((a,b) => b.created_at.localeCompare(a.created_at) || b.id-a.id).map(m => <p key={m.id}>{m.action} · {date(m.created_at)} · MYR {fmt(m.cost)}<small>{m.note}</small></p>)}</details>
                   <p className="muted">In use since {date(a.in_use_since)}</p>

@@ -35,7 +35,7 @@ async def lifespan(app):
         scheduler.shutdown(wait=False)
 
 
-app = FastAPI(title='Personal Asset Lifecycle Tracker', version='0.4.1', lifespan=lifespan,
+app = FastAPI(title='Personal Asset Lifecycle Tracker', version='0.4.2', lifespan=lifespan,
               docs_url=None, redoc_url=None, openapi_url=None)
 
 
@@ -89,7 +89,7 @@ def lock(db, model, id):
 @app.get('/api/health')
 def health(db: DBSession = Depends(session)):
     db.execute(text('SELECT 1'))
-    return {'status': 'ok', 'version': os.getenv('APP_VERSION', '0.4.1')}
+    return {'status': 'ok', 'version': os.getenv('APP_VERSION', '0.4.2')}
 
 
 @app.post('/api/auth/login')
@@ -176,6 +176,28 @@ def edit_asset_rule(id: int, body: s.AssetRuleInput, db: DBSession = Depends(ses
 @app.post('/api/assets/{id}/maintenance', dependencies=[Depends(authenticated)])
 def asset_maintenance(id: int, body: s.AssetMaintenanceInput, db: DBSession = Depends(session)):
     asset = lock(db,Asset,id)
+    if body.action == 'delete':
+        if body.confirm_name != asset.name:
+            raise HTTPException(422,'Type the asset name exactly to confirm permanent deletion')
+        if body.rule_id or body.inventory_id or body.cost:
+            raise HTTPException(422,'Deletion cannot consume stock, reset a rule or record a cost')
+        if db.scalar(select(Installation.id).where(Installation.asset_id == id)):
+            raise HTTPException(409,'Asset has component installation history, including removed or retired components. Delete the linked components first, or keep this asset to preserve their history.')
+        # Keep imported activity records and manual-assignment preferences.
+        # Removing this asset's mapping prevents future automatic assignment here.
+        for activity in db.scalars(select(Activity).where(Activity.asset_id == id)):
+            activity.asset_id = None
+        for notification in db.scalars(select(Notification)):
+            if notification.payload.get('asset_id') == id:
+                db.delete(notification)
+        db.flush()
+        for model in (AssetMaintenance,AssetRule,DeviceState,Reading,Mapping):
+            for item in db.scalars(select(model).where(model.asset_id == id)):
+                db.delete(item)
+            db.flush()
+        db.delete(asset)
+        db.commit()
+        return {'deleted_id':id,'deleted_type':'asset'}
     at = care_timestamp(body.occurred_at,asset.in_use_since)
     if body.rule_id:
         rule = get(db,AssetRule,body.rule_id)

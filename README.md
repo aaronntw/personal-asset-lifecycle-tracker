@@ -1,8 +1,8 @@
 # Personal Asset Lifecycle Tracker
 
-Self-hosted React/Vite PWA + FastAPI + SQLAlchemy application for assets, physical components, maintenance and spare stock. Version **0.4.1**. PostgreSQL and SQLite use the same Alembic schema. Default timezone: `Asia/Kuala_Lumpur`; costs: MYR.
+Self-hosted React/Vite PWA + FastAPI + SQLAlchemy application for assets, physical components, maintenance and spare stock. Version **0.4.2**. PostgreSQL and SQLite use the same Alembic schema. Default timezone: `Asia/Kuala_Lumpur`; costs: MYR.
 
-Standalone devices and appliances can have their own care rules and histories. Choose a setup template, assign a room/location, and optionally record model/battery information or link Home Assistant entities. Components are optional replaceable parts. See [Smart home and device care](docs/SMART-HOME.md) and [v0.4.1 release notes](docs/RELEASE-0.4.1.md).
+Standalone devices and appliances can have their own care rules and histories. Choose a setup template, assign a room/location, and optionally record model/battery information or link Home Assistant entities. Components are optional replaceable parts. See [Smart home and device care](docs/SMART-HOME.md) and [v0.4.2 release notes](docs/RELEASE-0.4.2.md).
 
 
 ## Implemented
@@ -160,7 +160,7 @@ The application source is maintained at [aaronntw/personal-asset-lifecycle-track
 
 ## Validation limits and remaining scope
 
-See `docs/VALIDATION.md` for the observed checks and blockers. This is an initial implementation, not a live deployment. Garmin, HA, PostgreSQL, Docker/TrueNAS and GHCR require environment-backed validation. General sensor stale alerts, credential-expiry notifications, receipt attachments, Strava, InfluxDB, predictive maintenance, multi-user accounts, offline writes and PWA push are not implemented. The current deployment is single-instance; query aggregation scans usage records and should be profiled before very large imports. Component removal preserves installation and maintenance history. Permanent component deletion is available in the care log after exact-name confirmation; it erases that component’s installations, rules, maintenance and notifications. Detach/delete child components first. Asset usage and stock ledgers are retained. Asset deletion is not implemented.
+See `docs/VALIDATION.md` for the observed checks and blockers. This is an initial implementation, not a live deployment. Garmin, HA, PostgreSQL, Docker/TrueNAS and GHCR require environment-backed validation. General sensor stale alerts, credential-expiry notifications, receipt attachments, Strava, InfluxDB, predictive maintenance, multi-user accounts, offline writes and PWA push are not implemented. The current deployment is single-instance; query aggregation scans usage records and should be profiled before very large imports. Component removal preserves installation and maintenance history. Permanent component deletion is available in the care log after exact-name confirmation; it erases that component’s installations, rules, maintenance and notifications. Detach/delete child components first. Asset usage and stock ledgers are retained. Asset deletion is available from its care log with exact-name confirmation. Component installation history blocks deletion until the linked components are deleted, preserving their derived usage. Imported Garmin activities are retained as unassigned; the asset’s own readings, care records, mappings and device states are erased.
 
 ## Missing Garmin configuration controls
 
