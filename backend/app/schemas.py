@@ -25,6 +25,12 @@ class AssetInput(Input):
     in_use_since: str
     time_basis: Literal['timer', 'moving', 'elapsed'] = 'timer'
     garmin_enabled: bool = False
+    template: Literal['custom', 'smart_sensor', 'appliance', 'vehicle'] = 'custom'
+    location: str = Field(default='', max_length=120)
+    model: str = Field(default='', max_length=200)
+    battery_type: str = Field(default='', max_length=100)
+    ha_battery_entity: str = Field(default='', max_length=200, pattern=r'^(|[a-z_]+\.[a-z0-9_]+)$')
+    ha_availability_entity: str = Field(default='', max_length=200, pattern=r'^(|[a-z_]+\.[a-z0-9_]+)$')
     tracked_metrics: list[Literal['km', 'hours', 'cycles', 'quantity']] = Field(default_factory=lambda: ['hours', 'cycles'], max_length=4)
     _in_use_since = field_validator('in_use_since')(timestamp)
 
@@ -82,6 +88,27 @@ class InventoryInput(Input):
     sku: str = Field(default='', max_length=100)
     minimum: float = Field(default=1, ge=0)
     unit: str = Field(default='pcs', max_length=30)
+
+
+class AssetRuleInput(RuleInput):
+    component_id: None = None
+    asset_id: int
+
+
+class AssetMaintenanceInput(Input):
+    rule_id: int | None = None
+    action: Literal['service', 'replace', 'inspect'] = 'inspect'
+    note: str = Field(default='', max_length=4000)
+    cost: float = Field(default=0, ge=0)
+    inventory_id: int | None = None
+    quantity: float = Field(default=1, gt=0)
+
+
+class HAStateInput(Input):
+    entity_id: str = Field(max_length=200, pattern=r'^[a-z_]+\.[a-z0-9_]+$')
+    state: str = Field(min_length=1, max_length=100)
+    occurred_at: str
+    _occurred_at = field_validator('occurred_at')(timestamp)
 
 
 class StockInput(Input):

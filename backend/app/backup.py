@@ -8,8 +8,13 @@ from .models import TABLES
 
 def restore(path):
     payload = json.load(open(path, encoding='utf-8'))
-    if payload.get('format') != 1 or set(payload['tables']) != {m.__tablename__ for m in TABLES}:
+    optional_tables = {'asset_rules','asset_maintenance','device_states'}
+    fields_present = set(payload.get('tables',{}))
+    expected = {m.__tablename__ for m in TABLES}
+    if payload.get('format') != 1 or fields_present - expected or expected-fields_present-optional_tables:
         raise ValueError('Unsupported backup format')
+    for name in optional_tables:
+        payload['tables'].setdefault(name,[])
     with Session.begin() as db:
         if any(db.scalar(select(m).limit(1)) for m in TABLES):
             raise ValueError('Target database must be empty')
@@ -21,6 +26,9 @@ def restore(path):
                     value.setdefault('time_basis', 'timer')
                     value.setdefault('garmin_enabled', any(x.get('asset_id') == value['id'] for table in ('mappings', 'activities') for x in payload['tables'][table]))
                     value.setdefault('tracked_metrics', ['km', 'hours', 'cycles'])
+                    for name in ('location','model','battery_type','ha_battery_entity','ha_availability_entity'):
+                        value.setdefault(name,'')
+                    value.setdefault('template','custom')
             if model.__tablename__ == 'activities':
                 for value in values:
                     for name in ('duration_seconds', 'moving_seconds', 'elapsed_seconds'):

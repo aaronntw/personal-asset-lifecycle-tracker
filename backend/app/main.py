@@ -1,4 +1,5 @@
 import os
+import math
 from contextlib import asynccontextmanager
 from datetime import date, datetime, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -11,9 +12,9 @@ from sqlalchemy.orm import Session as DBSession
 from . import config, schemas as s
 from .database import Session, session
 from .models import (Asset, Component, Installation, Rule, Inventory, StockMove, Maintenance,
-                     Reading, Activity, Mapping, Notification, JobState, IntegrationCredential, TABLES, now)
+                     Reading, Activity, Mapping, Notification, JobState, IntegrationCredential, AssetRule, AssetMaintenance, DeviceState, TABLES, now)
 from .security import authenticated, ingest_authenticated, check_origin, login_allowed, signer
-from .lifecycle import asset_metrics, component_metrics, rule_status, garmin_totals
+from .lifecycle import asset_metrics, component_metrics, rule_status, garmin_totals, asset_rule_status, device_status
 from .garmin import client, import_rows, reconcile, GarminError, apply_mappings, import_coverage
 from .notifications import evaluate
 from .credentials import garmin_key, garmin_status, cipher, fingerprint
@@ -34,7 +35,7 @@ async def lifespan(app):
         scheduler.shutdown(wait=False)
 
 
-app = FastAPI(title='Personal Asset Lifecycle Tracker', version='0.3.1', lifespan=lifespan,
+app = FastAPI(title='Personal Asset Lifecycle Tracker', version='0.4.0', lifespan=lifespan,
               docs_url=None, redoc_url=None, openapi_url=None)
 
 
@@ -88,7 +89,7 @@ def lock(db, model, id):
 @app.get('/api/health')
 def health(db: DBSession = Depends(session)):
     db.execute(text('SELECT 1'))
-    return {'status': 'ok', 'version': os.getenv('APP_VERSION', '0.3.1')}
+    return {'status': 'ok', 'version': os.getenv('APP_VERSION', '0.4.0')}
 
 
 @app.post('/api/auth/login')
@@ -108,7 +109,7 @@ def logout(response: Response):
 
 @app.get('/api/state', dependencies=[Depends(authenticated)])
 def state(db: DBSession = Depends(session)):
-    assets = [{**row(a), 'metrics': asset_metrics(db, a), 'garmin':garmin_totals(db,a)} for a in db.scalars(select(Asset).order_by(Asset.id))]
+    assets = [{**row(a), 'metrics': asset_metrics(db, a), 'garmin':garmin_totals(db,a), 'device':device_status(db,a)} for a in db.scalars(select(Asset).order_by(Asset.id))]
     components = []
     for c in db.scalars(select(Component).order_by(Component.id)):
         active = db.scalar(select(Installation).where(Installation.component_id == c.id, Installation.ended_at == None))
@@ -116,10 +117,10 @@ def state(db: DBSession = Depends(session)):
                            'metrics': component_metrics(db, c)})
     return dict(assets=assets, components=components, garmin_import=import_coverage(db),
                 **{m.__tablename__: [row(x) for x in db.scalars(select(m))] for m in
-                   [Installation, Rule, Inventory, StockMove, Maintenance, Mapping, Notification, JobState]},
+                   [Installation, Rule, Inventory, StockMove, Maintenance, Mapping, Notification, JobState, AssetRule, AssetMaintenance]},
                 activities=[row(x) for x in db.scalars(select(Activity).order_by(Activity.occurred_at.desc()).limit(1000))],
                 readings=[row(x) for x in db.scalars(select(Reading).order_by(Reading.occurred_at.desc()).limit(100))],
-                statuses=[rule_status(db, r) for r in db.scalars(select(Rule))],
+                statuses=[rule_status(db, r) for r in db.scalars(select(Rule))]+[asset_rule_status(db,r) for r in db.scalars(select(AssetRule))],
                 settings={'timezone': os.getenv('TZ', 'Asia/Kuala_Lumpur'), 'currency': 'MYR',
                           'garmin_configured': garmin_status(db)['configured'],
                           'garmin': garmin_status(db),
@@ -136,6 +137,9 @@ def add_asset(body: s.AssetInput, db: DBSession = Depends(session)):
 @app.put('/api/assets/{id}', dependencies=[Depends(authenticated)])
 def edit_asset(id: int, body: s.AssetInput, db: DBSession = Depends(session)):
     obj = get(db, Asset, id)
+    for name in ('template','location','model','battery_type','ha_battery_entity','ha_availability_entity'):
+        if name not in body.model_fields_set:
+            setattr(body,name,getattr(obj,name))
     if 'garmin_enabled' not in body.model_fields_set:
         body.garmin_enabled = obj.garmin_enabled
     if 'tracked_metrics' not in body.model_fields_set:
@@ -147,6 +151,92 @@ def edit_asset(id: int, body: s.AssetInput, db: DBSession = Depends(session)):
     for k, v in body.model_dump().items():
         setattr(obj, k, v)
     return save(db, obj)
+
+
+@app.post('/api/asset-rules', dependencies=[Depends(authenticated)])
+def add_asset_rule(body: s.AssetRuleInput, db: DBSession = Depends(session)):
+    get(db,Asset,body.asset_id)
+    if body.direction == 'lte' and body.metric != 'condition':
+        raise HTTPException(422,'Lower-bound rules require condition/battery level')
+    return save(db,AssetRule(**body.model_dump(exclude={'component_id'})))
+
+
+@app.put('/api/asset-rules/{id}', dependencies=[Depends(authenticated)])
+def edit_asset_rule(id: int, body: s.AssetRuleInput, db: DBSession = Depends(session)):
+    obj = get(db,AssetRule,id)
+    if body.asset_id != obj.asset_id:
+        raise HTTPException(422,'Rule asset cannot change')
+    if body.direction == 'lte' and body.metric != 'condition':
+        raise HTTPException(422,'Lower-bound rules require condition/battery level')
+    for name,value in body.model_dump(exclude={'component_id'}).items():
+        setattr(obj,name,value)
+    return save(db,obj)
+
+
+@app.post('/api/assets/{id}/maintenance', dependencies=[Depends(authenticated)])
+def asset_maintenance(id: int, body: s.AssetMaintenanceInput, db: DBSession = Depends(session)):
+    asset = lock(db,Asset,id)
+    if body.rule_id:
+        rule = get(db,AssetRule,body.rule_id)
+        if rule.asset_id != id or rule.action != body.action:
+            raise HTTPException(422,'Rule does not match this asset and action')
+    elif body.action == 'service':
+        raise HTTPException(422,'Choose the care rule to reset')
+    if body.inventory_id:
+        stock_move(db,body.inventory_id,-body.quantity,0,'Asset care: '+asset.name)
+    event = AssetMaintenance(asset_id=id,rule_id=body.rule_id,action=body.action,note=body.note,cost=body.cost)
+    db.add(event)
+    db.flush()
+    evaluate(db)
+    db.commit()
+    return row(event)
+
+
+@app.post('/api/ha/states', dependencies=[Depends(ingest_authenticated)])
+def ha_device_state(body: s.HAStateInput, db: DBSession = Depends(session)):
+    if body.occurred_at > now():
+        raise HTTPException(422,'Future state updates are not allowed')
+    assets = list(db.scalars(select(Asset).where((Asset.ha_battery_entity == body.entity_id) | (Asset.ha_availability_entity == body.entity_id))))
+    if not assets:
+        raise HTTPException(404,'No asset is linked to this entity')
+    count = 0
+    for asset in assets:
+        lock(db,Asset,asset.id)
+        for kind,entity in [('battery',asset.ha_battery_entity),('availability',asset.ha_availability_entity)]:
+            if entity != body.entity_id:
+                continue
+            value = body.state.strip().lower()
+            if kind == 'battery':
+                if value not in ('unknown','unavailable'):
+                    try:
+                        numeric = float(value)
+                    except ValueError:
+                        raise HTTPException(422,'Battery state must be a percentage from 0 to 100, unknown or unavailable') from None
+                    if not math.isfinite(numeric) or not 0 <= numeric <= 100:
+                        raise HTTPException(422,'Battery percentage must be between 0 and 100')
+                    value = str(numeric)
+            else:
+                states = {'on':'available','true':'available','online':'available','available':'available',
+                          'off':'unavailable','false':'unavailable','offline':'unavailable','unavailable':'unavailable','unknown':'unknown'}
+                if value not in states:
+                    raise HTTPException(422,'Availability must be on/off, true/false, online/offline, available/unavailable or unknown')
+                value = states[value]
+            item = db.scalar(select(DeviceState).where(DeviceState.asset_id == asset.id,DeviceState.kind == kind))
+            if item and item.entity_id == entity:
+                if body.occurred_at < item.occurred_at or (body.occurred_at == item.occurred_at and item.state != value):
+                    raise HTTPException(409,'Stale or conflicting device state')
+            else:
+                item = item or DeviceState(asset_id=asset.id,kind=kind)
+                item.last_seen = None
+            item.entity_id,item.state,item.occurred_at = entity,value,body.occurred_at
+            if (kind == 'battery' and value not in ('unknown','unavailable')) or (kind == 'availability' and value == 'available'):
+                item.last_seen = body.occurred_at
+            db.add(item)
+            count += 1
+    db.flush()
+    evaluate(db)
+    db.commit()
+    return {'updated':count}
 
 
 @app.post('/api/components', dependencies=[Depends(authenticated)])

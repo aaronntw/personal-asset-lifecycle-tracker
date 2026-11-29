@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { api, fmt, number, totals } from "./api";
 import "./styles.css";
 import { componentList } from "./components";
+import { assetTemplates } from "./templates";
 
 const pages = [
   "Overview",
@@ -38,6 +39,7 @@ function App() {
     [signed, setSigned] = useState(false),
     [ready, setReady] = useState(false),
     [online, setOnline] = useState(navigator.onLine),
+    [assetLocation, setAssetLocation] = useState("all"),
     [componentFilters, setComponentFilters] = useState({asset: "all", type: "all", status: "active", sort: "upcoming", direction: "asc"});
   async function load() {
     try {
@@ -98,18 +100,24 @@ function App() {
     form(
       existing ? "Edit asset" : "Add an asset",
       [
+        field("template", "Setup template", "select", {options: Object.entries(assetTemplates).map(([value,t]) => ({value,label:t.label})), defaults: existing ? null : Object.fromEntries(Object.entries(assetTemplates).map(([key,t]) => [key,t.defaults])), help: "Templates suggest fields and measurements; you can change them."}),
         field("name", "Name"),
+        field("location", "Location (optional)", "text", {optional:true, suggestions:[...new Set(data.assets.map(a => a.location).filter(Boolean))].sort()}),
         field("category", "Category", "text", {
           suggestions: [...new Set(data.assets.map((a) => a.category))].sort(),
         }),
         field("in_use_since", "In use since", "datetime-local"),
-        field("garmin_enabled", "Use Garmin activity import", "checkbox", {help: "Optional. Leave off for household appliances, IoT devices and assets tracked manually or through Home Assistant."}),
+        field("model", "Model (optional)", "text", {optional:true, group:"Device details"}),
+        field("battery_type", "Battery type (optional)", "text", {optional:true, group:"Device details"}),
+        field("ha_battery_entity", "Battery entity (optional)", "text", {optional:true, group:"Home Assistant (optional)", help:"For example sensor.hallway_battery. An HA automation sends states to /api/ha/states."}),
+        field("ha_availability_entity", "Availability entity (optional)", "text", {optional:true, group:"Home Assistant (optional)", help:"Use an entity that reports on/off, available/unavailable or online/offline. No HA connection is required for manual care."}),
+        field("garmin_enabled", "Use Garmin activity import", "checkbox", {group:"Garmin (optional)", help: "Optional. Leave off for household appliances, IoT devices and assets tracked manually or through Home Assistant."}),
         field("tracked_metrics", "Measurements to display", "choices", {options: [{value:"km",label:"Distance · km"},{value:"hours",label:"Runtime · hours"},{value:"cycles",label:"Usage cycles"},{value:"quantity",label:"Quantity"}], help: "Choose what applies. Leave all unchecked for age-based care only. Hidden measurements keep their recorded history."}),
-        field("time_basis", "Garmin usage time", "select", {showWhen: v => v.garmin_enabled, options: [{value:"timer",label:"Timer duration"},{value:"moving",label:"Moving time"},{value:"elapsed",label:"Elapsed time"}]}),
-        field("km", "Opening distance · km", "number", { min: 0, showWhen: v => v.tracked_metrics.includes("km") }),
-        field("hours", "Opening runtime · hours", "number", { min: 0, showWhen: v => v.tracked_metrics.includes("hours") }),
-        field("cycles", "Opening usage cycles", "number", { min: 0, optional: true, showWhen: v => v.tracked_metrics.includes("cycles") }),
-        field("quantity", "Opening quantity", "number", { min: 0, optional: true, showWhen: v => v.tracked_metrics.includes("quantity") }),
+        field("time_basis", "Garmin usage time", "select", {group:"Garmin (optional)", showWhen: v => v.garmin_enabled, options: [{value:"timer",label:"Timer duration"},{value:"moving",label:"Moving time"},{value:"elapsed",label:"Elapsed time"}]}),
+        field("km", "Opening distance · km", "number", { group:"Opening usage (optional)", min: 0, showWhen: v => v.tracked_metrics.includes("km") }),
+        field("hours", "Opening runtime · hours", "number", { group:"Opening usage (optional)", min: 0, showWhen: v => v.tracked_metrics.includes("hours") }),
+        field("cycles", "Opening usage cycles", "number", { group:"Opening usage (optional)", min: 0, optional: true, showWhen: v => v.tracked_metrics.includes("cycles") }),
+        field("quantity", "Opening quantity", "number", { group:"Opening usage (optional)", min: 0, optional: true, showWhen: v => v.tracked_metrics.includes("quantity") }),
         field("notes", "Notes", "textarea"),
       ],
       (v) =>
@@ -119,6 +127,8 @@ function App() {
           {
             name: v.name,
             category: v.category || "Equipment",
+            template:v.template, location:(v.location || "").trim(), model:v.model || "", battery_type:v.battery_type || "",
+            ha_battery_entity:(v.ha_battery_entity || "").trim(), ha_availability_entity:(v.ha_availability_entity || "").trim(),
             time_basis: v.time_basis || "timer",
             garmin_enabled: v.garmin_enabled,
             tracked_metrics: v.tracked_metrics,
@@ -139,7 +149,7 @@ function App() {
             quantity: existing.offsets.quantity,
             in_use_since: localDateTime(existing.in_use_since),
           }
-        : {garmin_enabled: false, tracked_metrics: ["hours", "cycles"]},
+        : {template:"custom",garmin_enabled: false, tracked_metrics: []},
     );
   }
   function addComponent(existing, duplicate = false) {
@@ -156,12 +166,6 @@ function App() {
           optional: true,
           suggestions: [...new Set(data.components.map(c => c.component_type).filter(Boolean))].sort(),
         }),
-        field("parent_id", "Parent component", "select", {
-          options: options(
-            active.filter((c) => c.id !== existing?.id),
-            true,
-          ),
-        }),
         field("asset_id", "Asset (optional)", "select", {
           options: options(data.assets, true),
           inheritedDates: Object.fromEntries(
@@ -169,12 +173,18 @@ function App() {
           ),
           help: "Defaults In use since to the selected asset’s date unless you edit it.",
         }),
-        field("profiles", "Usage profiles", "profiles"),
-        field("km", "Prior component usage · km", "number", { min: 0, showWhen: v => !v.asset_id || data.assets.find(a => a.id === Number(v.asset_id))?.tracked_metrics.includes("km") }),
-        field("hours", "Prior component usage · hours", "number", { min: 0, showWhen: v => !v.asset_id || data.assets.find(a => a.id === Number(v.asset_id))?.tracked_metrics.includes("hours") }),
-        field("cycles", "Prior component usage · cycles", "number", { min: 0, optional: true, showWhen: v => !v.asset_id || data.assets.find(a => a.id === Number(v.asset_id))?.tracked_metrics.includes("cycles") }),
-        field("quantity", "Prior component usage · quantity", "number", { min: 0, optional: true, showWhen: v => !v.asset_id || data.assets.find(a => a.id === Number(v.asset_id))?.tracked_metrics.includes("quantity") }),
         field("in_use_since", "In use since", "datetime-local"),
+        field("parent_id", "Parent component", "select", {
+          group:"Advanced hierarchy", options: options(
+            active.filter((c) => c.id !== existing?.id),
+            true,
+          ),
+        }),
+        field("profiles", "Garmin usage profiles", "profiles", {group:"Garmin usage (optional)", showWhen:v => !!data.assets.find(a => a.id === Number(v.asset_id))?.garmin_enabled}),
+        field("km", "Prior component usage · km", "number", { group:"Opening usage (optional)", min: 0, showWhen: v => !!v.asset_id && data.assets.find(a => a.id === Number(v.asset_id))?.tracked_metrics.includes("km") }),
+        field("hours", "Prior component usage · hours", "number", { group:"Opening usage (optional)", min: 0, showWhen: v => !!v.asset_id && data.assets.find(a => a.id === Number(v.asset_id))?.tracked_metrics.includes("hours") }),
+        field("cycles", "Prior component usage · cycles", "number", { group:"Opening usage (optional)", min: 0, optional: true, showWhen: v => !!v.asset_id && data.assets.find(a => a.id === Number(v.asset_id))?.tracked_metrics.includes("cycles") }),
+        field("quantity", "Prior component usage · quantity", "number", { group:"Opening usage (optional)", min: 0, optional: true, showWhen: v => !!v.asset_id && data.assets.find(a => a.id === Number(v.asset_id))?.tracked_metrics.includes("quantity") }),
       ],
       (v) =>
         api(
@@ -228,18 +238,21 @@ function App() {
         }),
     );
   }
-  function rule(c, existing) {
+  function rule(c, existing, scope = "component") {
+    const target = scope === "asset" ? "asset" : "component";
+    const owner = target === "asset" ? c : data.assets.find(a => a.id === activeInstall(c?.id)?.asset_id);
+    const ruleMetrics = [...new Set([...(owner?.tracked_metrics || []), "days", "condition", ...(existing ? [existing.metric] : [])])];
     form(
       existing ? "Edit maintenance rule" : "Add a maintenance rule",
       [
         field("name", "Rule name"),
-        field("component_id", "Component", "select", {
-          options: options(active),
+        field(target + "_id", target === "asset" ? "Asset / device" : "Component", "select", {
+          options: options(target === "asset" ? data.assets : active),
         }),
         field("action", "Action", "select", {
           options: ["service", "replace"],
         }),
-        field("metric", "Metric", "select", { options: metrics }),
+        field("metric", "Metric", "select", { options: ruleMetrics.map(m => ({value:m,label:m === "condition" ? "Battery level / condition" : m === "days" ? "Days since start / last care" : m})) }),
         field("threshold", "Interval or threshold", "number", {
           min: 0.001,
           step: "any",
@@ -248,6 +261,7 @@ function App() {
           min: 0,
           max: 100,
         }),
+        field("enabled", "Rule enabled", "checkbox"),
         field("direction", "Trigger direction", "select", {
           options: [
             { value: "gte", label: "At or above threshold" },
@@ -257,17 +271,17 @@ function App() {
       ],
       (v) =>
         api(
-          "/rules" + (existing ? "/" + existing.id : ""),
+          (target === "asset" ? "/asset-rules" : "/rules") + (existing ? "/" + existing.id : ""),
           existing ? "PUT" : "POST",
           {
             ...v,
-            component_id: Number(v.component_id),
+            [target + "_id"]: Number(v[target + "_id"]),
             threshold: number(v.threshold),
             warning_percent: number(v.warning_percent),
-            enabled: true,
+            enabled: v.enabled,
           },
         ),
-      existing || { component_id: c?.id || "", warning_percent: 80 },
+      existing || { [target + "_id"]: c?.id || "", warning_percent: 80, enabled:true },
     );
   }
   function log(c, ruleState, initialAction) {
@@ -310,6 +324,18 @@ function App() {
         }),
       { action, quantity: 1 },
     );
+  }
+  function recordBattery(a) {
+    form("Record battery level for " + a.name,[field("value","Battery level · %","number",{min:0,max:100}),field("occurred_at","Measured at","datetime-local")],v => api("/readings","POST",{asset_id:a.id,source:"manual-battery",external_id:crypto.randomUUID(),metric:"condition",mode:"gauge",profile:"manual",value:number(v.value),occurred_at:new Date(v.occurred_at).toISOString()}));
+  }
+  function logAsset(a, r) {
+    form("Log care for " + a.name, [
+      field("action","Action","select",{options:r ? [r.action] : ["inspect","replace"]}),
+      field("inventory_id","Consume spare stock","select",{options:options(data.inventory,true)}),
+      field("quantity","Quantity used","number",{min:.001}),
+      field("cost","Cost · MYR","number",{min:0}),
+      field("note","Notes","textarea",{help:"This records care for the asset. Its original In use since date and installed components are retained. A selected care rule restarts its interval."}),
+    ],v => api(`/assets/${a.id}/maintenance`,"POST",{action:v.action, rule_id:r?.id || null, inventory_id:v.inventory_id ? Number(v.inventory_id) : null,quantity:number(v.quantity),cost:number(v.cost),note:v.note || ""}),{action:r?.action || "inspect",quantity:1});
   }
   function addReading() {
     form(
@@ -433,7 +459,7 @@ function App() {
         </nav>
         <div className="sidebar-footer">
           <span>Personal Asset Lifecycle Tracker</span>
-          <small>v0.3.1 · {data.settings.timezone}</small>
+          <small>v0.4.0 · {data.settings.timezone}</small>
           <button
             className="ghost"
             onClick={() =>
@@ -588,12 +614,9 @@ function App() {
                     ["overdue", "due soon", "unknown"].includes(s.state),
                   )}
                   onLog={(r) =>
-                    log(
-                      data.components.find((c) => c.id === r.component_id),
-                      r,
-                    )
+                    r.scope === "asset" ? logAsset(data.assets.find(a => a.id === r.asset_id),r) : log(data.components.find(c => c.id === r.component_id),r)
                   }
-                  empty="Nothing needs attention right now. Add components and rules to start tracking."
+                  empty="Nothing needs attention right now. Add care rules to an asset or component to start tracking."
                 />
               </section>
               <h2>Your assets</h2>
@@ -605,8 +628,9 @@ function App() {
           )}
           {page === "Assets" && (
             <>
-              <AssetCards assets={data.assets} onSelect={addAsset} />
-              {data.assets.map((a) => (
+              <label className="location-filter">Location<select value={assetLocation} onChange={e => setAssetLocation(e.target.value)}><option value="all">All locations</option><option value="">No location</option>{[...new Set(data.assets.map(a => a.location).filter(Boolean))].sort().map(l => <option key={l} value={l}>{l}</option>)}</select></label>
+              <AssetCards assets={data.assets.filter(a => assetLocation === "all" || a.location === assetLocation)} onSelect={addAsset} />
+              {data.assets.filter(a => assetLocation === "all" || a.location === assetLocation).map((a) => (
                 <section className="panel" key={a.id}>
                   <div className="section-title">
                     <h2>{a.name}</h2>
@@ -614,7 +638,12 @@ function App() {
                       Edit details
                     </button>
                   </div>
+                  <small>{[a.location,a.model,a.battery_type && `Battery: ${a.battery_type}`].filter(Boolean).join(" · ")}</small>
+                  <DeviceStatus asset={a} date={date}/>
                   <p>{a.notes || "No notes yet."}</p>
+                  <div className="actions"><button className="secondary" onClick={() => rule(a,null,"asset")}>Add care rule</button><button className="secondary" onClick={() => logAsset(a)}>Log care</button>{(a.template === "smart_sensor" || a.battery_type || a.ha_battery_entity) && <button className="secondary" onClick={() => recordBattery(a)}>Record battery level</button>}</div>
+                  <RuleList statuses={data.statuses.filter(r => r.scope === "asset" && r.asset_id === a.id)} onLog={r => logAsset(a,r)} onEdit={r => rule(a,data.asset_rules.find(x => x.id === r.id),"asset")} empty="Add a care rule directly to this asset; components are optional."/>
+                  <details className="component-rules"><summary>Care history ({data.asset_maintenance.filter(m => m.asset_id === a.id).length})</summary>{data.asset_maintenance.filter(m => m.asset_id === a.id).slice().reverse().map(m => <p key={m.id}>{m.action} · {date(m.created_at)} · MYR {fmt(m.cost)}<small>{m.note}</small></p>)}</details>
                   <p className="muted">In use since {date(a.in_use_since)}</p>
                   {a.garmin_enabled && <>
                   <small>Garmin: {a.garmin.activities} activities · {fmt(a.garmin.km)} km · {fmt(a.garmin.hours)} hours ({a.time_basis} time). Opening usage is added separately.</small>
@@ -663,10 +692,10 @@ function App() {
                       </p>
                       <h2>{c.name}</h2>
                     </div>
-                    <span className="badge">{c.component_type || "No type"} · {c.profiles.join(" + ")}</span>
+                    <span className="badge">{c.component_type || "No type"}{data.assets.find(a => a.id === activeInstall(c.id)?.asset_id)?.garmin_enabled ? " · " + c.profiles.join(" + ") : ""}</span>
                   </div>
                   <div className="component-metrics">
-                    {[...new Set([...(data.assets.find(a => a.id === activeInstall(c.id)?.asset_id)?.tracked_metrics || ["hours", "cycles"]), "days"])].map((m) => (
+                    {[...new Set([...(data.assets.find(a => a.id === activeInstall(c.id)?.asset_id)?.tracked_metrics || []), "days"])].map((m) => (
                       <span key={m}>
                         <b>{fmt(c.metrics[m])}</b> {m}
                       </span>
@@ -1136,14 +1165,14 @@ function App() {
               </div>
               <section className="panel">
                 <h2>Maintenance log</h2>
-                {data.maintenance
+                {[...data.maintenance.map(m => ({...m,scope:"component"})),...data.asset_maintenance.map(m => ({...m,scope:"asset"}))].sort((a,b) => a.created_at.localeCompare(b.created_at))
                   .slice()
                   .reverse()
                   .map((m) => (
-                    <div className="history" key={m.id}>
+                    <div className="history" key={m.scope + m.id}>
                       <span className="badge">{m.action}</span>
                       <div>
-                        <b>{componentName(m.component_id)}</b>
+                        <b>{m.scope === "asset" ? assetName(m.asset_id) : componentName(m.component_id)}</b>
                         <p>{m.note || "No notes"}</p>
                         <small>
                           {date(m.created_at)} · MYR {fmt(m.cost)}
@@ -1151,7 +1180,7 @@ function App() {
                       </div>
                     </div>
                   ))}
-                {!data.maintenance.length && (
+                {!data.maintenance.length && !data.asset_maintenance.length && (
                   <Empty text="Your service and replacement records will appear here." />
                 )}
               </section>
@@ -1228,12 +1257,23 @@ function Empty({ text }) {
     </div>
   );
 }
+function DeviceStatus({asset, date}) {
+  const {battery,availability,last_seen} = asset.device;
+  if (asset.template !== 'smart_sensor' && !asset.ha_battery_entity && !asset.ha_availability_entity && !asset.battery_type) return null;
+  return <div className="device-status">
+    <span className={"badge " + (!battery || battery.stale || battery.value == null ? "unknown" : battery.value <= 20 ? "due-soon" : "healthy")}>Battery: {battery?.value != null ? fmt(battery.value) + "%" : "No reading"}{battery?.stale ? " · stale" : ""}</span>
+    <span className={"badge " + (!availability || availability.stale || availability.state === 'unknown' ? "unknown" : availability.state === 'available' ? "healthy" : "overdue")}>{availability?.state || "Availability not reported"}{availability?.stale ? " · stale" : ""}</span>
+    {last_seen && <small>Last seen (reported) {date(last_seen)}</small>}
+    {battery && <small>Battery reported {date(battery.occurred_at)}</small>}
+    {availability && <small>Availability reported {date(availability.occurred_at)}</small>}
+  </div>;
+}
 function AssetCards({ assets, onSelect }) {
   return (
     <section className="asset-grid">
       {assets.map((a) => (
         <button className="asset-card" key={a.id} onClick={() => onSelect(a)}>
-          <p className="eyebrow">{a.category}</p>
+          <p className="eyebrow">{a.category}{a.location ? " · " + a.location : ""}</p>
           <h2>{a.name}</h2>
           {a.tracked_metrics.length ? <>
             <strong>{fmt(a.metrics[a.tracked_metrics[0]])} <small>{a.tracked_metrics[0]}</small></strong>
@@ -1252,7 +1292,7 @@ function RuleList({ statuses, onLog, onEdit, empty }) {
   return (
     <div>
       {statuses.map((r) => (
-        <div className="rule" key={r.id}>
+        <div className="rule" key={(r.scope || "component") + r.id}>
           <div>
             <b>{r.name}</b>
             <small>
@@ -1299,6 +1339,7 @@ function FormDialog({
   submitLabel = "Save",
 }) {
   const [dateEdited, setDateEdited] = useState(false);
+  const [expanded,setExpanded] = useState({});
   const [value, setValue] = useState(() =>
     Object.fromEntries(
       fields.map((f) => [
@@ -1332,6 +1373,7 @@ function FormDialog({
       before?.focus();
     };
   }, []);
+  const visibleFields = fields.filter(f => !f.showWhen || f.showWhen(value));
   return (
     <div
       className="overlay"
@@ -1350,7 +1392,7 @@ function FormDialog({
               ...e.currentTarget.querySelectorAll(
                 "input,select,textarea,button",
               ),
-            ].filter((el) => !el.disabled);
+            ].filter((el) => !el.disabled && el.getClientRects().length);
             if (e.shiftKey && document.activeElement === items[0]) {
               e.preventDefault();
               items.at(-1)?.focus();
@@ -1381,15 +1423,16 @@ function FormDialog({
             const dates = Object.fromEntries(
               fields
                 .filter(
-                  (f) => ["datetime-local", "date", "password"].includes(f.type),
+                  (f) => ["datetime-local", "date", "password"].includes(f.type) && submitted.has(f.name),
                 )
                 .map((f) => [f.name, submitted.get(f.name)]),
             );
             onSubmit({ ...value, ...dates });
           }}
         >
-          {fields.filter(f => !f.showWhen || f.showWhen(value)).map((f) => (
-            <label key={f.name}>
+          {visibleFields.map((f,index) => <React.Fragment key={f.name}>
+            {f.group && visibleFields.findIndex(x => x.group === f.group) === index && <button type="button" className="form-section" aria-expanded={!!expanded[f.group]} onClick={() => setExpanded({...expanded,[f.group]:!expanded[f.group]})}>{expanded[f.group] ? "▾" : "▸"} {f.group}</button>}
+            {(!f.group || expanded[f.group]) && <label>
               {f.label}
               {f.type === "choices" ? <div className="chips">{f.options.map(o => <label key={o.value}><input type="checkbox" checked={value[f.name].includes(o.value)} onChange={e => setValue({...value, [f.name]:e.target.checked ? [...value[f.name], o.value] : value[f.name].filter(m => m !== o.value)})}/>{o.label}</label>)}</div> : f.type === "profiles" ? (
                 <div className="chips">
@@ -1420,6 +1463,7 @@ function FormDialog({
                     setValue({
                       ...value,
                       [f.name]: e.target.value,
+                      ...(f.defaults?.[e.target.value] || {}),
                       ...(f.inheritedDates &&
                       !dateEdited &&
                       f.inheritedDates[e.target.value]
@@ -1509,8 +1553,8 @@ function FormDialog({
                 </datalist>
               )}
               {f.help && <small>{f.help}</small>}
-            </label>
-          ))}
+            </label>}
+          </React.Fragment>)}
           {error && (
             <p className="error" role="alert">
               {error}

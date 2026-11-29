@@ -19,6 +19,12 @@ class Asset(Base):
     time_basis = Column(String(20), default='timer', nullable=False, server_default='timer')
     garmin_enabled = Column(Boolean, default=False, nullable=False, server_default='false')
     tracked_metrics = Column(JSON, default=lambda: ['hours', 'cycles'], nullable=False, server_default='["km", "hours", "cycles"]')
+    template = Column(String(20), default='custom', nullable=False, server_default='custom')
+    location = Column(String(120), default='', nullable=False, server_default='')
+    model = Column(String(200), default='', nullable=False, server_default='')
+    battery_type = Column(String(100), default='', nullable=False, server_default='')
+    ha_battery_entity = Column(String(200), default='', nullable=False, server_default='')
+    ha_availability_entity = Column(String(200), default='', nullable=False, server_default='')
 
 
 class IntegrationCredential(Base):
@@ -72,6 +78,42 @@ class Inventory(Base):
     quantity = Column(Float, default=0, nullable=False)
     minimum = Column(Float, default=1, nullable=False)
     unit = Column(String(30), default='pcs', nullable=False)
+
+
+class AssetRule(Base):
+    __tablename__ = 'asset_rules'
+    id = Column(Integer, primary_key=True)
+    asset_id = Column(Integer, ForeignKey('assets.id'), nullable=False)
+    name = Column(String(200), nullable=False)
+    action = Column(String(20), nullable=False)
+    metric = Column(String(20), nullable=False)
+    threshold = Column(Float, nullable=False)
+    warning_percent = Column(Float, default=80, nullable=False)
+    direction = Column(String(5), default='gte', nullable=False)
+    enabled = Column(Boolean, default=True, nullable=False)
+
+
+class AssetMaintenance(Base):
+    __tablename__ = 'asset_maintenance'
+    id = Column(Integer, primary_key=True)
+    asset_id = Column(Integer, ForeignKey('assets.id'), nullable=False)
+    rule_id = Column(Integer, ForeignKey('asset_rules.id'), nullable=True)
+    action = Column(String(20), nullable=False)
+    note = Column(String(4000), default='', nullable=False)
+    cost = Column(Float, default=0, nullable=False)
+    created_at = Column(String(40), default=now, nullable=False)
+
+
+class DeviceState(Base):
+    __tablename__ = 'device_states'
+    __table_args__ = (UniqueConstraint('asset_id', 'kind'),)
+    id = Column(Integer, primary_key=True)
+    asset_id = Column(Integer, ForeignKey('assets.id'), nullable=False)
+    kind = Column(String(20), nullable=False)
+    entity_id = Column(String(200), nullable=False)
+    state = Column(String(100), nullable=False)
+    occurred_at = Column(String(40), nullable=False)
+    last_seen = Column(String(40), nullable=True)
 
 
 class StockMove(Base):
@@ -157,4 +199,4 @@ class JobState(Base):
 
 
 TABLES = [Asset, Component, Installation, Rule, Inventory, StockMove, Maintenance,
-          Reading, Activity, Mapping, Notification, JobState]
+          Reading, Activity, Mapping, Notification, JobState, AssetRule, AssetMaintenance, DeviceState]

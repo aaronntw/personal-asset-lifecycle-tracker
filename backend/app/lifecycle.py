@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 from sqlalchemy import select
-from .models import Asset, Activity, Reading, Component, Installation, Rule, Maintenance, now
+from .models import Asset, Activity, Reading, Component, Installation, Rule, Maintenance, AssetMaintenance, DeviceState, now
 
 
 def dt(value):
@@ -51,11 +51,65 @@ def usage_events(db, asset_id):
     return events
 
 
-def asset_metrics(db, asset):
+def asset_metrics(db, asset, until=None):
+    until = until or now()
     result = dict(asset.offsets)
-    for _, _, metric, value in usage_events(db, asset.id):
-        result[metric] = result.get(metric, 0) + value
+    for at, _, metric, value in usage_events(db, asset.id):
+        if dt(at) < dt(until):
+            result[metric] = result.get(metric, 0) + value
+    result['days'] = max(0, (dt(until) - dt(asset.in_use_since)).total_seconds()/86400)
     return result
+
+
+def device_status(db, asset):
+    battery = None
+    availability = None
+    seen = []
+    reading = db.scalar(select(Reading).where(Reading.asset_id == asset.id, Reading.metric == 'condition', Reading.mode == 'gauge').order_by(Reading.occurred_at.desc()))
+    if reading:
+        battery = {'value':reading.value, 'occurred_at':reading.occurred_at}
+    for item in db.scalars(select(DeviceState).where(DeviceState.asset_id == asset.id)):
+        expected = asset.ha_battery_entity if item.kind == 'battery' else asset.ha_availability_entity
+        if item.entity_id != expected:
+            continue
+        if item.last_seen:
+            seen.append(item.last_seen)
+        if item.kind == 'battery' and (not battery or item.occurred_at >= battery['occurred_at']):
+            battery = {'value':None if item.state in ('unknown','unavailable') else float(item.state), 'occurred_at':item.occurred_at}
+        elif item.kind == 'availability':
+            availability = {'state':item.state, 'occurred_at':item.occurred_at}
+    for item in (battery,availability):
+        if item:
+            item['stale'] = (dt(now())-dt(item['occurred_at'])).total_seconds() > 172800
+    return {'battery':battery,'availability':availability,'last_seen':max(seen,default=None)}
+
+
+def asset_rule_status(db, rule):
+    asset = db.get(Asset,rule.asset_id)
+    current = asset_metrics(db,asset)
+    maintenance = db.scalar(select(AssetMaintenance).where(AssetMaintenance.rule_id == rule.id,
+        AssetMaintenance.action.in_(['service','replace'])).order_by(AssetMaintenance.created_at.desc(),AssetMaintenance.id.desc()))
+    baseline = asset_metrics(db,asset,maintenance.created_at) if maintenance else {}
+    value = current.get(rule.metric,0)-baseline.get(rule.metric,0)
+    stale = False
+    if rule.metric == 'condition':
+        battery = device_status(db,asset)['battery']
+        value = battery['value'] if battery and battery['value'] is not None else 0
+        stale = not battery or battery['stale'] or battery['value'] is None
+    if rule.direction == 'lte':
+        due = value <= rule.threshold
+        warning = value <= rule.threshold*(2-rule.warning_percent/100)
+        progress = rule.threshold/value*100 if value else 100
+    else:
+        due = value >= rule.threshold
+        warning = value >= rule.threshold*rule.warning_percent/100
+        progress = value/rule.threshold*100
+    state = 'unknown' if stale else 'overdue' if due else 'due soon' if warning else 'healthy'
+    if not rule.enabled:
+        state = 'inactive'
+    return dict(id=rule.id, scope='asset', asset_id=asset.id, component_id=None, component=asset.name,
+        name=rule.name,action=rule.action,metric=rule.metric,value=round(value,3),threshold=rule.threshold,
+        progress=round(progress,2),state=state,baseline=maintenance.id if maintenance else 0)
 
 
 def component_metrics(db, component, until=None):

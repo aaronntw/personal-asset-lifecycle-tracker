@@ -3,8 +3,8 @@ from datetime import datetime, timedelta, timezone
 import httpx
 from sqlalchemy import select
 from .config import secret
-from .models import Rule, Inventory, Notification, now
-from .lifecycle import rule_status
+from .models import Rule, AssetRule, Inventory, Notification, now
+from .lifecycle import rule_status, asset_rule_status
 
 
 def evaluate(db):
@@ -16,6 +16,12 @@ def evaluate(db):
         key = f"rule:{rule.id}:{state['baseline']}:{state['state']}"
         if key not in keys:
             db.add(Notification(key=key, payload={'event': 'maintenance_due', **state}))
+            keys.add(key)
+    for rule in db.scalars(select(AssetRule)):
+        state = asset_rule_status(db,rule)
+        key = f"asset-rule:{rule.id}:{state['baseline']}:{state['state']}"
+        if state['state'] in ('overdue','due soon') and key not in keys:
+            db.add(Notification(key=key,payload={'event':'maintenance_due',**state}))
             keys.add(key)
     for item in db.scalars(select(Inventory)):
         # One low-stock event per UTC day, deduplicated across retries/restarts.

@@ -365,6 +365,10 @@ progress::-webkit-progress-value {
 .retired {
   opacity: 0.65;
 }
+.form-section { display: block; width:100%; text-align:left; background:#edf2f0; color:#23483d; padding:.6rem .8rem; margin:.8rem 0; font-size:.875rem; }
+.device-status { display:flex; flex-wrap:wrap; gap:.5rem; margin:.7rem 0; align-items:center; }
+.device-status small { width:100%; }
+.location-filter { max-width:320px; }
 .component-filters {
   display: flex;
   align-items: end;
