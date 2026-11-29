@@ -4,6 +4,8 @@ import { api, fmt, number, totals } from "./api";
 import "./styles.css";
 import { componentList } from "./components";
 import { assetTemplates } from "./templates";
+import { assetList } from "./filters";
+import CollectionView from "./CollectionView";
 
 const pages = [
   "Overview",
@@ -40,7 +42,8 @@ function App() {
     [ready, setReady] = useState(false),
     [online, setOnline] = useState(navigator.onLine),
     [assetLocation, setAssetLocation] = useState("all"),
-    [componentFilters, setComponentFilters] = useState({asset: "all", type: "all", status: "active", sort: "upcoming", direction: "asc"});
+    [assetTypes,setAssetTypes] = useState([]),
+    [componentFilters, setComponentFilters] = useState({asset: "all", type: [], status: "active", sort: "upcoming", direction: "asc"});
   async function load() {
     try {
       setData(await api("/state"));
@@ -68,7 +71,7 @@ function App() {
     try {
       const result = await fn();
       setDialog(null);
-      setNotice(result?.sync_report ? `Imported ${result.imported} activities. ${result.sync_report.unassigned} active activities remain unassigned.` : result?.deleted_id ? (result.deleted_type === "asset" ? "Asset permanently deleted" : "Component permanently deleted") : message);
+      setNotice(result?.sync_report ? `Imported ${result.imported} activities. ${result.sync_report.unassigned} active activities remain unassigned.` : result?.deleted_picture ? (result.cleanup_pending ? "Picture removed; storage cleanup will retry" : "Picture removed") : result?.deleted_id ? (result.deleted_type === "asset" ? "Asset permanently deleted" : "Component permanently deleted") : message);
       await load();
     } catch (e) {
       setError(e.message);
@@ -96,6 +99,27 @@ function App() {
       timeZone: data?.settings.timezone || "Asia/Kuala_Lumpur",
     });
   const active = data?.components.filter((c) => !c.retired) || [];
+  function recordSummary(item,scope) {
+    const rules=data.statuses.filter(r => scope === "assets" ? r.scope === "asset" && r.asset_id === item.id : r.component_id === item.id);
+    const priority={overdue:4,"due soon":3,unknown:2,healthy:1,inactive:0};
+    const next=rules.slice().sort((a,b) => (priority[b.state]-priority[a.state]) || b.progress-a.progress)[0];
+    const owner=scope === "assets" ? item : data.assets.find(a => a.id === activeInstall(item.id)?.asset_id);
+    const selected=owner?.tracked_metrics || [];
+    return {name:item.name,type:scope === "assets" ? item.category : item.component_type,
+      context:scope === "assets" ? item.location : assetName(activeInstall(item.id)?.asset_id),
+      usage:selected.length ? selected.slice(0,2).map(m => `${fmt(item.metrics[m])} ${m}`).join(" · ") : `${fmt(Math.floor(item.metrics.days || 0))} days in use`,
+      state:item.retired ? "inactive" : next?.state || "none", retired:item.retired,
+      status:item.retired ? "Retired" : ({healthy:"On track",overdue:"Overdue","due soon":"Due soon",unknown:"Needs reading",inactive:"Inactive"}[next?.state] || "No rules"),
+      next:next ? `${next.name} · ${fmt(next.value)} / ${fmt(next.threshold)} ${next.metric}` : "",picture:data.pictures.find(p => (scope === "assets" ? p.asset_id : p.component_id) === item.id),
+      search:[item.notes,item.model,item.battery_type,item.parent_id && componentName(item.parent_id)].filter(Boolean).join(" ")};
+  }
+  function pictureGallery(item,scope) {
+    return <PictureGallery pictures={data.pictures.filter(p => (scope === "assets" ? p.asset_id : p.component_id) === item.id)} settings={data.settings.pictures} busy={busy} error={error}
+      onUpload={file => {
+        if(file.size > data.settings.pictures.max_bytes) {setError("Choose a picture no larger than 8 MiB");return;}
+        run(() => {const body=new FormData();body.append("file",file);return api(`/${scope}/${item.id}/pictures`,"POST",body);},"Picture added");
+      }} onRemove={picture => form(`Permanently remove picture: ${picture.filename}`,[],() => api(`/pictures/${picture.id}`,"DELETE"),{},"Remove picture")}/>;
+  }
   function addAsset(existing) {
     form(
       existing ? "Edit asset" : "Add an asset",
@@ -174,6 +198,7 @@ function App() {
           help: "Defaults In use since to the selected asset’s date unless you edit it.",
         }),
         field("in_use_since", "In use since", "datetime-local"),
+        field("notes", "Notes (optional)", "textarea", {maxLength:4000}),
         field("parent_id", "Parent component", "select", {
           group:"Advanced hierarchy", options: options(
             active.filter((c) => c.id !== existing?.id),
@@ -193,6 +218,7 @@ function App() {
           {
             name: v.name,
             component_type: (v.component_type || "").trim(),
+            notes:v.notes || "",
             parent_id: v.parent_id ? Number(v.parent_id) : null,
             asset_id: v.asset_id ? Number(v.asset_id) : null,
             profiles: v.profiles || profiles,
@@ -474,7 +500,7 @@ function App() {
         </nav>
         <div className="sidebar-footer">
           <span>Personal Asset Lifecycle Tracker</span>
-          <small>v0.4.2 · {data.settings.timezone}</small>
+          <small>v0.5.0 · {data.settings.timezone}</small>
           <button
             className="ghost"
             onClick={() =>
@@ -643,9 +669,14 @@ function App() {
           )}
           {page === "Assets" && (
             <>
+              <div className="component-filters">
+              <MultiFilter label="Asset type / category" choices={[...new Set(data.assets.map(a => a.category))].sort().map(t => ({value:t,label:t || "No category"}))} selected={assetTypes} onChange={setAssetTypes}/>
               <label className="location-filter">Location<select value={assetLocation} onChange={e => setAssetLocation(e.target.value)}><option value="all">All locations</option><option value="">No location</option>{[...new Set(data.assets.map(a => a.location).filter(Boolean))].sort().map(l => <option key={l} value={l}>{l}</option>)}</select></label>
-              <AssetCards assets={data.assets.filter(a => assetLocation === "all" || a.location === assetLocation)} onSelect={addAsset} />
-              {data.assets.filter(a => assetLocation === "all" || a.location === assetLocation).map((a) => (
+              <button className="ghost" onClick={() => {setAssetTypes([]);setAssetLocation("all");}}>Reset filters</button>
+              </div>
+              <CollectionView key="assets" items={assetList(data.assets,assetLocation,assetTypes)} kind="assets" getSummary={a => recordSummary(a,"assets")} onLog={a => logAsset(a)} groups={{location:{label:"Location",value:a => a.location},type:{label:"Type / category",value:a => a.category}}}
+                renderMenu={a => <><button className="ghost" onClick={() => addAsset(a)}>Edit asset</button><button className="ghost" onClick={() => rule(a,null,"asset")}>Add care rule</button><button className="ghost" onClick={() => logAsset(a,null,"delete")}>Delete asset</button></>}
+                renderDetail={a => (
                 <section className="panel" key={a.id}>
                   <div className="section-title">
                     <h2>{a.name}</h2>
@@ -653,6 +684,7 @@ function App() {
                       Edit details
                     </button>
                   </div>
+                  {pictureGallery(a,"assets")}
                   <small>{[a.location,a.model,a.battery_type && `Battery: ${a.battery_type}`].filter(Boolean).join(" · ")}</small>
                   <DeviceStatus asset={a} date={date}/>
                   <p>{a.notes || "No notes yet."}</p>
@@ -675,7 +707,7 @@ function App() {
                       ))}
                   </div>
                 </section>
-              ))}
+                )} />
             </>
           )}
           {page === "Components" && (
@@ -683,16 +715,17 @@ function App() {
               <div className="component-filters" aria-label="Component filters">
                 {[
                   ["asset", "Assigned asset", [{value: "all", label: "All assets"}, {value: "unassigned", label: "Unassigned"}, ...options(data.assets)]],
-                  ["type", "Component type", [{value: "all", label: "All types"}, {value: "", label: "No type"}, ...[...new Set(data.components.map(c => c.component_type).filter(Boolean))].sort().map(t => ({value:t, label:t}))]],
+                  ["type", "Component type", [{value: "", label: "No type"}, ...[...new Set(data.components.map(c => c.component_type).filter(Boolean))].sort().map(t => ({value:t, label:t}))]],
                   ["status", "Status", [{value:"active",label:"Active"},{value:"all",label:"All components"},{value:"retired",label:"Retired"}]],
                   ["sort", "Sort by", [{value:"upcoming",label:"Next upcoming"},{value:"name",label:"Name"}]],
                   ["direction", "Order", [{value:"asc",label:"Ascending"},{value:"desc",label:"Descending"}]],
-                ].map(([key, label, choices]) => <label key={key}>{label}<select value={componentFilters[key]} onChange={e => setComponentFilters({...componentFilters, [key]:e.target.value})}>{choices.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}</select></label>)}
-                <button className="ghost" onClick={() => setComponentFilters({asset:"all",type:"all",status:"active",sort:"upcoming",direction:"asc"})}>Reset</button>
+                ].map(([key, label, choices]) => key === "type" ? <MultiFilter key={key} label={label} choices={choices} selected={componentFilters.type} onChange={type => setComponentFilters({...componentFilters,type})}/> : <label key={key}>{label}<select value={componentFilters[key]} onChange={e => setComponentFilters({...componentFilters, [key]:e.target.value})}>{choices.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}</select></label>)}
+                <button className="ghost" onClick={() => setComponentFilters({asset:"all",type:[],status:"active",sort:"upcoming",direction:"asc"})}>Reset</button>
               </div>
               <small className="component-count">{componentList(data, componentFilters).length} of {data.components.length} components · Next upcoming uses care-rule progress; ascending shows the most urgent first. No known due rule stays last.</small>
-              {!componentList(data, componentFilters).length && <Empty text="No components match these filters." />}
-              {componentList(data, componentFilters).map((c) => (
+              <CollectionView key="components" items={componentList(data,componentFilters)} kind="components" getSummary={c => recordSummary(c,"components")} onLog={c => log(c)} groups={{asset:{label:"Assigned asset",value:c => assetName(activeInstall(c.id)?.asset_id)},type:{label:"Component type",value:c => c.component_type}}}
+                renderMenu={c => <>{!c.retired && <><button className="ghost" onClick={() => addComponent(c)}>Edit component</button><button className="ghost" onClick={() => addComponent(c,true)}>Duplicate</button><button className="ghost" onClick={() => install(c)}>Install / transfer</button><button className="ghost" onClick={() => rule(c)}>Add rule</button></>}<button className="ghost" onClick={() => log(c,null,"delete")}>Delete component</button></>}
+                renderDetail={c => (
                 <section
                   className={"panel component-card " + (c.retired ? "retired" : "")}
                   key={c.id}
@@ -709,6 +742,8 @@ function App() {
                     </div>
                     <span className="badge">{c.component_type || "No type"}{data.assets.find(a => a.id === activeInstall(c.id)?.asset_id)?.garmin_enabled ? " · " + c.profiles.join(" + ") : ""}</span>
                   </div>
+                  {pictureGallery(c,"components")}
+                  {c.notes && <details className="component-rules"><summary>Notes</summary><p className="component-notes">{c.notes}</p></details>}
                   <div className="component-metrics">
                     {[...new Set([...(data.assets.find(a => a.id === activeInstall(c.id)?.asset_id)?.tracked_metrics || []), "days"])].map((m) => (
                       <span key={m}>
@@ -759,7 +794,7 @@ function App() {
                   />
                   </details>
                 </section>
-              ))}
+                )} />
             </>
           )}
           {page === "Inventory" && (
@@ -981,6 +1016,8 @@ function App() {
           )}
           {page === "Integrations" && (
             <>
+              <section className="panel"><h2>Picture storage</h2><p>{data.settings.pictures.configured ? "S3-compatible storage configured" : "Picture storage is not configured"}</p><small>Configure your private S3/MinIO bucket and endpoint on the server. Pictures upload and display through this app.</small>{!!data.settings.pictures.cleanup_pending && <p>{data.settings.pictures.cleanup_pending} picture deletions pending storage cleanup. <button className="secondary" disabled={busy} onClick={() => run(() => api("/pictures/cleanup","POST"),"Picture cleanup checked")}>Retry cleanup</button></p>}<a href="https://github.com/aaronntw/personal-asset-lifecycle-tracker/blob/main/docs/PICTURES.md" target="_blank" rel="noreferrer">Storage setup guide</a></section>
+
               <section className="integration-grid">
                 <article className="panel">
                   <p className="eyebrow">ACTIVITY IMPORT</p>
@@ -1255,6 +1292,17 @@ function App() {
   );
 }
 
+function PictureGallery({pictures,settings,busy,error,onUpload,onRemove}) {
+  return <section className="picture-gallery"><div className="section-title"><b>Pictures</b>{settings.configured && pictures.length < settings.max_pictures && <label className="picture-upload">+ Add picture<input type="file" accept="image/jpeg,image/png,image/webp" disabled={busy} onChange={e => {const file=e.target.files?.[0];if(file) onUpload(file);e.target.value="";}}/></label>}</div>
+    {!settings.configured && <small>Configure S3-compatible storage in your server settings to add pictures.</small>}
+    {error && <p className="error" role="alert">{error}</p>}
+    <div className="picture-grid">{pictures.map(p => <figure key={p.id}><a href={p.url} target="_blank" rel="noreferrer"><img src={p.thumbnail_url || p.url} alt={p.filename} loading="lazy"/></a><figcaption title={p.filename}>{p.filename}</figcaption><button className="ghost" aria-label={`Remove picture ${p.filename}`} disabled={busy} onClick={() => onRemove(p)}>Remove</button></figure>)}</div>
+    {!pictures.length && settings.configured && <small>No pictures yet. JPEG, PNG or WebP, up to 8 MiB each.</small>}
+  </section>;
+}
+function MultiFilter({label,choices,selected,onChange}) {
+  return <div className="multi-filter"><span>{label}</span><details><summary>{selected.length ? `${selected.length} selected` : "All types"}</summary><fieldset><legend>{label}</legend>{choices.map(o => <label key={o.value}><input type="checkbox" checked={selected.includes(o.value)} onChange={e => onChange(e.target.checked ? [...selected,o.value] : selected.filter(v => v !== o.value))}/>{o.label}</label>)}{!choices.length && <small>No types recorded yet.</small>}<button type="button" className="ghost" onClick={() => onChange([])}>Clear selection</button></fieldset></details></div>;
+}
 function Stat({ label, value, sub, accent }) {
   return (
     <article className={"stat " + (accent ? "accent" : "")}>
@@ -1298,7 +1346,7 @@ function AssetCards({ assets, onSelect }) {
         </button>
       ))}
       {!assets.length && (
-        <Empty text="Add your first bike, vehicle, pair of shoes or household appliance." />
+        <Empty text="No assets in this view. Add an asset or change the filters." />
       )}
     </section>
   );
@@ -1498,6 +1546,7 @@ function FormDialog({
                   name={f.name}
                   value={value[f.name]}
                   rows={5}
+                  maxLength={f.maxLength}
                   onChange={(e) =>
                     setValue({
                       ...value,

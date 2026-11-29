@@ -15,5 +15,13 @@ services:
       HA_NOTIFICATION_WEBHOOK_URL: ${HA_NOTIFICATION_WEBHOOK_URL:-}
       GARMIN_API_KEY: ${GARMIN_API_KEY:-}
       GARMIN_SYNC_INTERVAL_MINUTES: '360'
+      S3_ENDPOINT_URL: ${S3_ENDPOINT_URL:-}
+      S3_BUCKET: ${S3_BUCKET:-}
+      S3_REGION: ${S3_REGION:-us-east-1}
+      S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:-}
+      S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:-}
+      S3_SESSION_TOKEN: ${S3_SESSION_TOKEN:-}
+      S3_ADDRESSING_STYLE: ${S3_ADDRESSING_STYLE:-path}
+      S3_PREFIX: ${S3_PREFIX:-personal-asset-lifecycle-tracker}
     volumes: ['./data:/data']
     restart: unless-stopped

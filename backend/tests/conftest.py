@@ -23,6 +23,9 @@ def client(monkeypatch):
     # Never use an operator's real integration key in automated tests.
     monkeypatch.delenv('GARMIN_API_KEY', raising=False)
     monkeypatch.delenv('GARMIN_API_KEY_FILE', raising=False)
+    for name in ('S3_ACCESS_KEY_ID','S3_SECRET_ACCESS_KEY','S3_SESSION_TOKEN','S3_BUCKET','S3_ENDPOINT_URL'):
+        monkeypatch.delenv(name,raising=False)
+        monkeypatch.delenv(name+'_FILE',raising=False)
     Base.metadata.drop_all(engine)
     with engine.begin() as conn:
         conn.exec_driver_sql('DROP TABLE IF EXISTS alembic_version')

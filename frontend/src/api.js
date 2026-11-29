@@ -3,10 +3,10 @@ export async function api(path, method = "GET", body) {
     method,
     credentials: "same-origin",
     headers: {
-      "Content-Type": "application/json",
+      ...(body instanceof FormData ? {} : {"Content-Type": "application/json"}),
       "X-Requested-With": "AssetTracker",
     },
-    body: body === undefined ? undefined : JSON.stringify(body),
+    body: body === undefined ? undefined : body instanceof FormData ? body : JSON.stringify(body),
   });
   const data = await response
     .json()

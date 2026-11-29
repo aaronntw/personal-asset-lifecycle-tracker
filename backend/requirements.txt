@@ -9,3 +9,6 @@ APScheduler==3.11.2
 pytest==9.0.2
 cryptography==50.0.2
 python-dotenv==1.2.4
+boto3==1.44.13
+Pillow==13.0.0
+python-multipart==0.0.34

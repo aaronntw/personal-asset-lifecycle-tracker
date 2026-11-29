@@ -24,3 +24,10 @@ test('sorts names in both directions and upcoming by urgency, with no rules last
   assert.deepEqual(ids({sort:'upcoming'}),[1,2,4]);
   assert.deepEqual(ids({sort:'upcoming',direction:'desc'}),[2,1,4]);
 });
+
+test('multiple component types use OR within the asset and status filters', () => {
+  assert.deepEqual(ids({type:['Drivetrain','Brakes']}),[1,2]);
+  assert.deepEqual(ids({type:['Drivetrain','Brakes'],asset:'11'}),[2]);
+  assert.deepEqual(ids({type:['Brakes',''],status:'all'}),[2,3,4]);
+  assert.deepEqual(ids({type:[]}),[1,2,4]);
+});

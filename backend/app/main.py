@@ -12,13 +12,14 @@ from sqlalchemy.orm import Session as DBSession
 from . import config, schemas as s
 from .database import Session, session
 from .models import (Asset, Component, Installation, Rule, Inventory, StockMove, Maintenance,
-                     Reading, Activity, Mapping, Notification, JobState, IntegrationCredential, AssetRule, AssetMaintenance, DeviceState, TABLES, now)
+                     Reading, Activity, Mapping, Notification, JobState, IntegrationCredential, AssetRule, AssetMaintenance, DeviceState, Picture, TABLES, now)
 from .security import authenticated, ingest_authenticated, check_origin, login_allowed, signer
 from .lifecycle import asset_metrics, component_metrics, rule_status, garmin_totals, asset_rule_status, device_status
 from .garmin import client, import_rows, reconcile, GarminError, apply_mappings, import_coverage
 from .notifications import evaluate
 from .credentials import garmin_key, garmin_status, cipher, fingerprint
 from .access_logging import configure_access_logs
+from .pictures import router as pictures_router, picture_rows, storage_status, mark_owner_pictures_deleted
 
 
 @asynccontextmanager
@@ -35,8 +36,9 @@ async def lifespan(app):
         scheduler.shutdown(wait=False)
 
 
-app = FastAPI(title='Personal Asset Lifecycle Tracker', version='0.4.2', lifespan=lifespan,
+app = FastAPI(title='Personal Asset Lifecycle Tracker', version='0.5.0', lifespan=lifespan,
               docs_url=None, redoc_url=None, openapi_url=None)
+app.include_router(pictures_router)
 
 
 @app.middleware('http')
@@ -89,7 +91,7 @@ def lock(db, model, id):
 @app.get('/api/health')
 def health(db: DBSession = Depends(session)):
     db.execute(text('SELECT 1'))
-    return {'status': 'ok', 'version': os.getenv('APP_VERSION', '0.4.2')}
+    return {'status': 'ok', 'version': os.getenv('APP_VERSION', '0.5.0')}
 
 
 @app.post('/api/auth/login')
@@ -115,13 +117,14 @@ def state(db: DBSession = Depends(session)):
         active = db.scalar(select(Installation).where(Installation.component_id == c.id, Installation.ended_at == None))
         components.append({**row(c), 'in_use_since': active.started_at if active else c.created_at,
                            'metrics': component_metrics(db, c)})
-    return dict(assets=assets, components=components, garmin_import=import_coverage(db),
+    return dict(assets=assets, components=components, garmin_import=import_coverage(db), pictures=picture_rows(db),
                 **{m.__tablename__: [row(x) for x in db.scalars(select(m))] for m in
                    [Installation, Rule, Inventory, StockMove, Maintenance, Mapping, Notification, JobState, AssetRule, AssetMaintenance]},
                 activities=[row(x) for x in db.scalars(select(Activity).order_by(Activity.occurred_at.desc()).limit(1000))],
                 readings=[row(x) for x in db.scalars(select(Reading).order_by(Reading.occurred_at.desc()).limit(100))],
                 statuses=[rule_status(db, r) for r in db.scalars(select(Rule))]+[asset_rule_status(db,r) for r in db.scalars(select(AssetRule))],
                 settings={'timezone': os.getenv('TZ', 'Asia/Kuala_Lumpur'), 'currency': 'MYR',
+                          'pictures':{**storage_status(),'cleanup_pending':len(list(db.scalars(select(Picture.id).where(Picture.deleted == True))))},
                           'garmin_configured': garmin_status(db)['configured'],
                           'garmin': garmin_status(db),
                           'ha_notifications_configured': bool(config.secret('HA_NOTIFICATION_WEBHOOK_URL'))})
@@ -183,6 +186,7 @@ def asset_maintenance(id: int, body: s.AssetMaintenanceInput, db: DBSession = De
             raise HTTPException(422,'Deletion cannot consume stock, reset a rule or record a cost')
         if db.scalar(select(Installation.id).where(Installation.asset_id == id)):
             raise HTTPException(409,'Asset has component installation history, including removed or retired components. Delete the linked components first, or keep this asset to preserve their history.')
+        mark_owner_pictures_deleted(db,'assets',id)
         # Keep imported activity records and manual-assignment preferences.
         # Removing this asset's mapping prevents future automatic assignment here.
         for activity in db.scalars(select(Activity).where(Activity.asset_id == id)):
@@ -319,6 +323,8 @@ def install(id: int, body: s.InstallInput, db: DBSession = Depends(session)):
 @app.put('/api/components/{id}', dependencies=[Depends(authenticated)])
 def edit_component(id: int, body: s.ComponentInput, db: DBSession = Depends(session)):
     obj = lock(db, Component, id)
+    if 'notes' not in body.model_fields_set:
+        body.notes = obj.notes
     if obj.retired:
         raise HTTPException(409, 'Retired component history is read-only')
     if body.created_at > now():
@@ -488,6 +494,7 @@ def maintenance(id: int, body: s.MaintenanceInput, db: DBSession = Depends(sessi
             raise HTTPException(422, 'Deletion cannot consume stock, reset a rule or record a cost')
         if db.scalar(select(Component.id).where(Component.parent_id == id)):
             raise HTTPException(409, 'Detach or delete child components first, including retired children')
+        mark_owner_pictures_deleted(db,'components',id)
         # Delete in dependency order on both SQLite and PostgreSQL. Asset usage
         # and stock movements belong to separate ledgers and remain untouched.
         for notification in db.scalars(select(Notification)):

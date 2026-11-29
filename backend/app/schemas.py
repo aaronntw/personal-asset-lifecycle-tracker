@@ -46,6 +46,7 @@ class AssetInput(Input):
 class ComponentInput(Input):
     name: str = Field(min_length=1, max_length=200)
     component_type: str = Field(default='', max_length=80)
+    notes: str = Field(default='', max_length=4000)
     parent_id: int | None = None
     profiles: list[Profile] = Field(default_factory=lambda: ['outdoor', 'indoor', 'manual'])
     offsets: dict[str, float] = Field(default_factory=dict)

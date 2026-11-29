@@ -1,5 +1,5 @@
 from datetime import datetime, timezone
-from sqlalchemy import Column, String, Float, Integer, Boolean, ForeignKey, JSON, UniqueConstraint
+from sqlalchemy import Column, String, Float, Integer, Boolean, ForeignKey, JSON, UniqueConstraint, CheckConstraint
 from .database import Base
 
 
@@ -41,6 +41,7 @@ class Component(Base):
     id = Column(Integer, primary_key=True)
     name = Column(String(200), nullable=False)
     component_type = Column(String(80), default='', nullable=False, server_default='')
+    notes = Column(String(4000), default='', nullable=False, server_default='')
     parent_id = Column(Integer, ForeignKey('components.id'), nullable=True)
     profiles = Column(JSON, default=lambda: ['outdoor', 'indoor', 'manual'], nullable=False)
     offsets = Column(JSON, default=dict, nullable=False)
@@ -198,5 +199,20 @@ class JobState(Base):
     last_error = Column(String(200), default='', nullable=False)
 
 
+class Picture(Base):
+    __tablename__ = 'pictures'
+    __table_args__ = (CheckConstraint('deleted OR ((asset_id IS NOT NULL AND component_id IS NULL) OR (asset_id IS NULL AND component_id IS NOT NULL))',name='picture_owner'),)
+    id = Column(Integer, primary_key=True)
+    asset_id = Column(Integer, ForeignKey('assets.id'), nullable=True)
+    component_id = Column(Integer, ForeignKey('components.id'), nullable=True)
+    filename = Column(String(200), nullable=False)
+    object_key = Column(String(500), unique=True, nullable=False)
+    bucket = Column(String(255), nullable=False)
+    size = Column(Integer, nullable=False)
+    created_at = Column(String(40), default=now, nullable=False)
+    deleted = Column(Boolean, default=False, nullable=False)
+    cleanup_error = Column(String(200), default='', nullable=False)
+
+
 TABLES = [Asset, Component, Installation, Rule, Inventory, StockMove, Maintenance,
-          Reading, Activity, Mapping, Notification, JobState, AssetRule, AssetMaintenance, DeviceState]
+          Reading, Activity, Mapping, Notification, JobState, AssetRule, AssetMaintenance, DeviceState, Picture]

@@ -8,10 +8,12 @@ from .garmin import client, reconcile
 from .notifications import evaluate, deliver
 from .config import secret
 from .credentials import garmin_key
+from .pictures import cleanup_pictures
 
 
 def tick():
     with Session() as db:
+        cleanup_pictures(db)
         state = db.get(JobState, 'garmin')
         if not state:
             state = JobState(name='garmin')

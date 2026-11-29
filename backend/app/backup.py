@@ -8,7 +8,7 @@ from .models import TABLES
 
 def restore(path):
     payload = json.load(open(path, encoding='utf-8'))
-    optional_tables = {'asset_rules','asset_maintenance','device_states'}
+    optional_tables = {'asset_rules','asset_maintenance','device_states','pictures'}
     fields_present = set(payload.get('tables',{}))
     expected = {m.__tablename__ for m in TABLES}
     if payload.get('format') != 1 or fields_present - expected or expected-fields_present-optional_tables:
@@ -36,6 +36,7 @@ def restore(path):
             if model.__tablename__ == 'components':
                 for value in values:
                     value.setdefault('component_type', '')
+                    value.setdefault('notes', '')
             fields = {c.name for c in model.__table__.columns}
             if any(set(value) != fields for value in values):
                 raise ValueError('Invalid backup columns')
