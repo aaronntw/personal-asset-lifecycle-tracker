@@ -46,10 +46,12 @@ export default function CollectionView({items,kind,getSummary,onLog,renderMenu,r
     {!matches.length && <p className="empty">No matching records. Add an item or change the filters.</p>}
     {grouped.map(([heading,rows]) => <section key={heading} className="collection-group">{heading && <h2>{heading} <small>{rows.length} on this page</small></h2>}<div className={view==='grid'?'record-grid':'record-list'}>
       {rows.map(({item,s}) => <article className="record-row" key={item.id}>
-        <button className="record-open" aria-label={`View ${s.name}`} onClick={() => setSelected(item.id)}>
+        <div className="record-primary"><button className="record-open" aria-label={`View ${s.name}`} onClick={() => setSelected(item.id)}>
           {s.picture ? <img className="record-thumb" src={s.picture.thumbnail_url || s.picture.url} alt="" loading="lazy"/> : <span className="record-thumb placeholder" aria-hidden="true">{kind==='assets'?'▣':'⚙'}</span>}
           <span className="record-identity"><b>{s.name}</b><small>{[s.type,s.context].filter(Boolean).join(' · ')}</small></span>
         </button>
+        {!!s.children?.length && <details className="sub-components"><summary>{s.children.length} {s.children.length === 1 ? 'sub-component' : 'sub-components'} · {s.children.slice(0,2).map(c => c.name).join(' · ')}{s.children.length > 2 ? ` · +${s.children.length-2} more` : ''}</summary><ul>{s.children.map(c => <li key={c.id}>{c.name}{c.component_type ? ` · ${c.component_type}` : ''}</li>)}</ul></details>}
+        </div>
         <div className="record-usage">{s.usage}</div>
         <div className="record-care"><span className={'badge '+s.state.replace(' ','-')}>{s.status}</span><small>{s.next}</small></div>
         <div className="record-actions">{!s.retired && <button className="secondary" onClick={() => onLog(item)}>Log care</button>}

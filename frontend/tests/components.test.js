@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {componentList} from '../src/components.js';
+import {componentList, assignedComponents} from '../src/components.js';
 const data = {
   components: [
     {id:1,name:'Chain',component_type:'Drivetrain',retired:false},
@@ -30,4 +30,30 @@ test('multiple component types use OR within the asset and status filters', () =
   assert.deepEqual(ids({type:['Drivetrain','Brakes'],asset:'11'}),[2]);
   assert.deepEqual(ids({type:['Brakes',''],status:'all'}),[2,3,4]);
   assert.deepEqual(ids({type:[]}),[1,2,4]);
+});
+
+test('sub-components follow current installations and direct parent relationships', () => {
+  const relationships = {
+    components:[
+      {id:1,name:'Sensor',parent_id:null,retired:false},
+      {id:2,name:'Battery',parent_id:1,retired:false},
+      {id:3,name:'Retired battery',parent_id:1,retired:true},
+      {id:4,name:'Contact',parent_id:2,retired:false},
+      {id:5,name:'Spare battery',parent_id:1,retired:false},
+    ],
+    installations:[
+      {component_id:1,asset_id:10,ended_at:null},
+      {component_id:2,asset_id:10,ended_at:null},
+      {component_id:2,asset_id:11,ended_at:'2026-01-01'},
+      {component_id:3,asset_id:10,ended_at:null},
+      {component_id:4,asset_id:10,ended_at:null},
+      {component_id:5,asset_id:10,ended_at:'2026-01-01'},
+    ],
+  };
+  const children = (id,scope) => assignedComponents(relationships,{id},scope).map(c => c.id);
+  assert.deepEqual(children(10,'assets'),[2,4,1]);
+  assert.deepEqual(children(11,'assets'),[]);
+  assert.deepEqual(children(1,'components'),[2,5]);
+  assert.deepEqual(children(2,'components'),[4]);
+  assert.deepEqual(children(4,'components'),[]);
 });

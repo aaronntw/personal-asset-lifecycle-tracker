@@ -797,3 +797,10 @@ input[type="checkbox"] {
 
 .collection-group h2 small { margin-left: .5rem; }
 .record-body .empty { padding: .8rem; }
+
+.record-primary { min-width:0; }
+.sub-components { margin:.4rem 0 0; font-size:.78rem; color:#536e62; overflow-wrap:anywhere; }
+.sub-components summary { cursor:pointer; line-height:1.5; }
+.sub-components ul { margin:.4rem 0; padding-left:1.3rem; }
+.sub-components li { margin:.2rem 0; }
+.record-primary .record-open { width:100%; }

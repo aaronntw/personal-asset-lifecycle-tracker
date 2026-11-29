@@ -2,7 +2,7 @@ import React, { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { api, fmt, number, totals } from "./api";
 import "./styles.css";
-import { componentList } from "./components";
+import { componentList, assignedComponents } from "./components";
 import { assetTemplates } from "./templates";
 import { assetList } from "./filters";
 import CollectionView from "./CollectionView";
@@ -105,7 +105,7 @@ function App() {
     const next=rules.slice().sort((a,b) => (priority[b.state]-priority[a.state]) || b.progress-a.progress)[0];
     const owner=scope === "assets" ? item : data.assets.find(a => a.id === activeInstall(item.id)?.asset_id);
     const selected=owner?.tracked_metrics || [];
-    return {name:item.name,type:scope === "assets" ? item.category : item.component_type,
+    return {children:assignedComponents(data,item,scope),name:item.name,type:scope === "assets" ? item.category : item.component_type,
       context:scope === "assets" ? item.location : assetName(activeInstall(item.id)?.asset_id),
       usage:selected.length ? selected.slice(0,2).map(m => `${fmt(item.metrics[m])} ${m}`).join(" · ") : `${fmt(Math.floor(item.metrics.days || 0))} days in use`,
       state:item.retired ? "inactive" : next?.state || "none", retired:item.retired,
@@ -500,7 +500,7 @@ function App() {
         </nav>
         <div className="sidebar-footer">
           <span>Personal Asset Lifecycle Tracker</span>
-          <small>v0.5.0 · {data.settings.timezone}</small>
+          <small>v0.5.1 · {data.settings.timezone}</small>
           <button
             className="ghost"
             onClick={() =>
@@ -663,6 +663,7 @@ function App() {
               <h2>Your assets</h2>
               <AssetCards
                 assets={data.assets}
+                getChildren={a => assignedComponents(data,a,"assets")}
                 onSelect={() => setPage("Assets")}
               />
             </>
@@ -698,14 +699,7 @@ function App() {
                   <button className="ghost" disabled={busy} onClick={() => run(() => api(`/assets/${a.id}/garmin/sync`, "POST"))}>Resync Garmin history from In use since</button>
                   </>}
                   {!a.garmin_enabled && <small>Record usage manually or send measurements from Home Assistant. Age-based care uses In use since.</small>}
-                  <p className="muted">Installed components</p>
-                  <div className="chips">
-                    {active
-                      .filter((c) => activeInstall(c.id)?.asset_id === a.id)
-                      .map((c) => (
-                        <span key={c.id}>{c.name}</span>
-                      ))}
-                  </div>
+                  <SubComponents items={assignedComponents(data,a,"assets")} label="Installed components"/>
                 </section>
                 )} />
             </>
@@ -743,6 +737,7 @@ function App() {
                     <span className="badge">{c.component_type || "No type"}{data.assets.find(a => a.id === activeInstall(c.id)?.asset_id)?.garmin_enabled ? " · " + c.profiles.join(" + ") : ""}</span>
                   </div>
                   {pictureGallery(c,"components")}
+                  <SubComponents items={assignedComponents(data,c,"components")} label="Sub-components"/>
                   {c.notes && <details className="component-rules"><summary>Notes</summary><p className="component-notes">{c.notes}</p></details>}
                   <div className="component-metrics">
                     {[...new Set([...(data.assets.find(a => a.id === activeInstall(c.id)?.asset_id)?.tracked_metrics || []), "days"])].map((m) => (
@@ -1331,7 +1326,11 @@ function DeviceStatus({asset, date}) {
     {availability && <small>Availability reported {date(availability.occurred_at)}</small>}
   </div>;
 }
-function AssetCards({ assets, onSelect }) {
+function SubComponents({items,label}) {
+  if (!items.length) return null;
+  return <details className="sub-components"><summary>{label} ({items.length}) · {items.slice(0,2).map(c => c.name).join(" · ")}{items.length > 2 ? ` · +${items.length-2} more` : ""}</summary><ul>{items.map(c => <li key={c.id}>{c.name}{c.component_type ? ` · ${c.component_type}` : ""}</li>)}</ul></details>;
+}
+function AssetCards({ assets, onSelect, getChildren }) {
   return (
     <section className="asset-grid">
       {assets.map((a) => (
@@ -1342,6 +1341,7 @@ function AssetCards({ assets, onSelect }) {
             <strong>{fmt(a.metrics[a.tracked_metrics[0]])} <small>{a.tracked_metrics[0]}</small></strong>
             <p>{a.tracked_metrics.slice(1).map(m => `${fmt(a.metrics[m])} ${m}`).join(" · ") || "Usage tracked"}</p>
           </> : <><strong>{fmt(Math.max(0, (Date.now() - new Date(a.in_use_since).getTime()) / 86400000))} <small>days</small></strong><p>In use · age-based care</p></>}
+          {!!getChildren(a).length && <p>{getChildren(a).length} installed component{getChildren(a).length === 1 ? "" : "s"}</p>}
           <span>View asset</span>
         </button>
       ))}

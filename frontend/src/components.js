@@ -21,3 +21,10 @@ export function componentList(data, {asset = 'all', type = [], status = 'active'
     return (direction === 'asc' ? x - y : y - x) || name;
   });
 }
+
+// Current relationships only: assets include all installed levels; components show direct children.
+export function assignedComponents(data, item, scope) {
+  const installed = new Set(data.installations.filter(i => !i.ended_at && i.asset_id === item.id).map(i => i.component_id));
+  return data.components.filter(c => !c.retired && (scope === 'assets' ? installed.has(c.id) : c.parent_id === item.id))
+    .sort((a,b) => a.name.localeCompare(b.name, undefined, {numeric:true, sensitivity:'base'}) || a.id-b.id);
+}

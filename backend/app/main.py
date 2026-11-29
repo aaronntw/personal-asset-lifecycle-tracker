@@ -36,7 +36,7 @@ async def lifespan(app):
         scheduler.shutdown(wait=False)
 
 
-app = FastAPI(title='Personal Asset Lifecycle Tracker', version='0.5.0', lifespan=lifespan,
+app = FastAPI(title='Personal Asset Lifecycle Tracker', version='0.5.1', lifespan=lifespan,
               docs_url=None, redoc_url=None, openapi_url=None)
 app.include_router(pictures_router)
 
@@ -91,7 +91,7 @@ def lock(db, model, id):
 @app.get('/api/health')
 def health(db: DBSession = Depends(session)):
     db.execute(text('SELECT 1'))
-    return {'status': 'ok', 'version': os.getenv('APP_VERSION', '0.5.0')}
+    return {'status': 'ok', 'version': os.getenv('APP_VERSION', '0.5.1')}
 
 
 @app.post('/api/auth/login')
