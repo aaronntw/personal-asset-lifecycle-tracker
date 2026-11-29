@@ -24,6 +24,8 @@ class AssetInput(Input):
     notes: str = Field(default='', max_length=4000)
     in_use_since: str
     time_basis: Literal['timer', 'moving', 'elapsed'] = 'timer'
+    garmin_enabled: bool = False
+    tracked_metrics: list[Literal['km', 'hours', 'cycles', 'quantity']] = Field(default_factory=lambda: ['hours', 'cycles'], max_length=4)
     _in_use_since = field_validator('in_use_since')(timestamp)
 
     @field_validator('offsets')

@@ -103,9 +103,13 @@ function App() {
           suggestions: [...new Set(data.assets.map((a) => a.category))].sort(),
         }),
         field("in_use_since", "In use since", "datetime-local"),
-        field("time_basis", "Garmin usage time", "select", {options: [{value:"timer",label:"Timer duration"},{value:"moving",label:"Moving time"},{value:"elapsed",label:"Elapsed time"}]}),
-        field("km", "Opening odometer · km", "number", { min: 0 }),
-        field("hours", "Opening runtime · hours", "number", { min: 0 }),
+        field("garmin_enabled", "Use Garmin activity import", "checkbox", {help: "Optional. Leave off for household appliances, IoT devices and assets tracked manually or through Home Assistant."}),
+        field("tracked_metrics", "Measurements to display", "choices", {options: [{value:"km",label:"Distance · km"},{value:"hours",label:"Runtime · hours"},{value:"cycles",label:"Usage cycles"},{value:"quantity",label:"Quantity"}], help: "Choose what applies. Leave all unchecked for age-based care only. Hidden measurements keep their recorded history."}),
+        field("time_basis", "Garmin usage time", "select", {showWhen: v => v.garmin_enabled, options: [{value:"timer",label:"Timer duration"},{value:"moving",label:"Moving time"},{value:"elapsed",label:"Elapsed time"}]}),
+        field("km", "Opening distance · km", "number", { min: 0, showWhen: v => v.tracked_metrics.includes("km") }),
+        field("hours", "Opening runtime · hours", "number", { min: 0, showWhen: v => v.tracked_metrics.includes("hours") }),
+        field("cycles", "Opening usage cycles", "number", { min: 0, optional: true, showWhen: v => v.tracked_metrics.includes("cycles") }),
+        field("quantity", "Opening quantity", "number", { min: 0, optional: true, showWhen: v => v.tracked_metrics.includes("quantity") }),
         field("notes", "Notes", "textarea"),
       ],
       (v) =>
@@ -116,11 +120,12 @@ function App() {
             name: v.name,
             category: v.category || "Equipment",
             time_basis: v.time_basis || "timer",
+            garmin_enabled: v.garmin_enabled,
+            tracked_metrics: v.tracked_metrics,
             in_use_since: new Date(v.in_use_since).toISOString(),
             offsets: {
               ...(existing?.offsets || {}),
-              km: number(v.km),
-              hours: number(v.hours),
+              ...Object.fromEntries(v.tracked_metrics.map(m => [m, number(v[m])])),
             },
             notes: v.notes || "",
           },
@@ -130,9 +135,11 @@ function App() {
             ...existing,
             km: existing.offsets.km,
             hours: existing.offsets.hours,
+            cycles: existing.offsets.cycles,
+            quantity: existing.offsets.quantity,
             in_use_since: localDateTime(existing.in_use_since),
           }
-        : {},
+        : {garmin_enabled: false, tracked_metrics: ["hours", "cycles"]},
     );
   }
   function addComponent(existing, duplicate = false) {
@@ -163,8 +170,10 @@ function App() {
           help: "Defaults In use since to the selected asset’s date unless you edit it.",
         }),
         field("profiles", "Usage profiles", "profiles"),
-        field("km", "Prior component usage · km", "number", { min: 0 }),
-        field("hours", "Prior component usage · hours", "number", { min: 0 }),
+        field("km", "Prior component usage · km", "number", { min: 0, showWhen: v => !v.asset_id || data.assets.find(a => a.id === Number(v.asset_id))?.tracked_metrics.includes("km") }),
+        field("hours", "Prior component usage · hours", "number", { min: 0, showWhen: v => !v.asset_id || data.assets.find(a => a.id === Number(v.asset_id))?.tracked_metrics.includes("hours") }),
+        field("cycles", "Prior component usage · cycles", "number", { min: 0, optional: true, showWhen: v => !v.asset_id || data.assets.find(a => a.id === Number(v.asset_id))?.tracked_metrics.includes("cycles") }),
+        field("quantity", "Prior component usage · quantity", "number", { min: 0, optional: true, showWhen: v => !v.asset_id || data.assets.find(a => a.id === Number(v.asset_id))?.tracked_metrics.includes("quantity") }),
         field("in_use_since", "In use since", "datetime-local"),
       ],
       (v) =>
@@ -179,8 +188,7 @@ function App() {
             profiles: v.profiles || profiles,
             offsets: {
               ...(existing?.offsets || {}),
-              km: number(v.km),
-              hours: number(v.hours),
+              ...Object.fromEntries(["km", "hours", "cycles", "quantity"].filter(m => v[m] !== "" && v[m] != null).map(m => [m, number(v[m])])),
             },
             in_use_since:
               editing &&
@@ -195,6 +203,8 @@ function App() {
             ...existing,
             km: existing.offsets.km,
             hours: existing.offsets.hours,
+            cycles: existing.offsets.cycles,
+            quantity: existing.offsets.quantity,
             name: duplicate ? existing.name + " (copy)" : existing.name,
             asset_id: activeInstall(existing.id)?.asset_id || "",
             in_use_since: localDateTime(
@@ -423,7 +433,7 @@ function App() {
         </nav>
         <div className="sidebar-footer">
           <span>Personal Asset Lifecycle Tracker</span>
-          <small>v0.3.0 · {data.settings.timezone}</small>
+          <small>v0.3.1 · {data.settings.timezone}</small>
           <button
             className="ghost"
             onClick={() =>
@@ -454,9 +464,9 @@ function App() {
                 {
                   {
                     Overview:
-                      "A clear view of what needs care, and what’s ready for the next adventure.",
+                      "A clear view of what needs care across your home, equipment and devices.",
                     Assets:
-                      "One shared odometer for every component on your equipment.",
+                      "Care for vehicles, appliances, household items and connected devices.",
                     Components:
                       "Track each physical part, through every install, service and replacement.",
                     Inventory:
@@ -606,9 +616,12 @@ function App() {
                   </div>
                   <p>{a.notes || "No notes yet."}</p>
                   <p className="muted">In use since {date(a.in_use_since)}</p>
+                  {a.garmin_enabled && <>
                   <small>Garmin: {a.garmin.activities} activities · {fmt(a.garmin.km)} km · {fmt(a.garmin.hours)} hours ({a.time_basis} time). Opening usage is added separately.</small>
                   {!!a.garmin.fallback_durations && <small>{a.garmin.fallback_durations} activities lack the selected duration. Resync their dates to retrieve available timer/moving/elapsed data.</small>}
                   <button className="ghost" disabled={busy} onClick={() => run(() => api(`/assets/${a.id}/garmin/sync`, "POST"))}>Resync Garmin history from In use since</button>
+                  </>}
+                  {!a.garmin_enabled && <small>Record usage manually or send measurements from Home Assistant. Age-based care uses In use since.</small>}
                   <p className="muted">Installed components</p>
                   <div className="chips">
                     {active
@@ -653,7 +666,7 @@ function App() {
                     <span className="badge">{c.component_type || "No type"} · {c.profiles.join(" + ")}</span>
                   </div>
                   <div className="component-metrics">
-                    {["km", "hours", "cycles", "days"].map((m) => (
+                    {[...new Set([...(data.assets.find(a => a.id === activeInstall(c.id)?.asset_id)?.tracked_metrics || ["hours", "cycles"]), "days"])].map((m) => (
                       <span key={m}>
                         <b>{fmt(c.metrics[m])}</b> {m}
                       </span>
@@ -1222,13 +1235,10 @@ function AssetCards({ assets, onSelect }) {
         <button className="asset-card" key={a.id} onClick={() => onSelect(a)}>
           <p className="eyebrow">{a.category}</p>
           <h2>{a.name}</h2>
-          <strong>
-            {fmt(a.metrics.km)} <small>km</small>
-          </strong>
-          <p>
-            {fmt(a.metrics.hours)} hours · {fmt(a.metrics.cycles)} activities /
-            cycles
-          </p>
+          {a.tracked_metrics.length ? <>
+            <strong>{fmt(a.metrics[a.tracked_metrics[0]])} <small>{a.tracked_metrics[0]}</small></strong>
+            <p>{a.tracked_metrics.slice(1).map(m => `${fmt(a.metrics[m])} ${m}`).join(" · ") || "Usage tracked"}</p>
+          </> : <><strong>{fmt(Math.max(0, (Date.now() - new Date(a.in_use_since).getTime()) / 86400000))} <small>days</small></strong><p>In use · age-based care</p></>}
           <span>View asset</span>
         </button>
       ))}
@@ -1294,7 +1304,7 @@ function FormDialog({
       fields.map((f) => [
         f.name,
         values[f.name] ??
-          (f.type === "profiles"
+          (f.type === "choices" ? [] : f.type === "profiles"
             ? profiles
             : f.type === "checkbox"
               ? false
@@ -1381,7 +1391,7 @@ function FormDialog({
           {fields.filter(f => !f.showWhen || f.showWhen(value)).map((f) => (
             <label key={f.name}>
               {f.label}
-              {f.type === "profiles" ? (
+              {f.type === "choices" ? <div className="chips">{f.options.map(o => <label key={o.value}><input type="checkbox" checked={value[f.name].includes(o.value)} onChange={e => setValue({...value, [f.name]:e.target.checked ? [...value[f.name], o.value] : value[f.name].filter(m => m !== o.value)})}/>{o.label}</label>)}</div> : f.type === "profiles" ? (
                 <div className="chips">
                   {profiles.map((p) => (
                     <label key={p}>

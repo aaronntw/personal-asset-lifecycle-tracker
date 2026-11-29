@@ -34,7 +34,7 @@ async def lifespan(app):
         scheduler.shutdown(wait=False)
 
 
-app = FastAPI(title='Personal Asset Lifecycle Tracker', version='0.3.0', lifespan=lifespan,
+app = FastAPI(title='Personal Asset Lifecycle Tracker', version='0.3.1', lifespan=lifespan,
               docs_url=None, redoc_url=None, openapi_url=None)
 
 
@@ -88,7 +88,7 @@ def lock(db, model, id):
 @app.get('/api/health')
 def health(db: DBSession = Depends(session)):
     db.execute(text('SELECT 1'))
-    return {'status': 'ok', 'version': os.getenv('APP_VERSION', '0.3.0')}
+    return {'status': 'ok', 'version': os.getenv('APP_VERSION', '0.3.1')}
 
 
 @app.post('/api/auth/login')
@@ -136,6 +136,12 @@ def add_asset(body: s.AssetInput, db: DBSession = Depends(session)):
 @app.put('/api/assets/{id}', dependencies=[Depends(authenticated)])
 def edit_asset(id: int, body: s.AssetInput, db: DBSession = Depends(session)):
     obj = get(db, Asset, id)
+    if 'garmin_enabled' not in body.model_fields_set:
+        body.garmin_enabled = obj.garmin_enabled
+    if 'tracked_metrics' not in body.model_fields_set:
+        body.tracked_metrics = obj.tracked_metrics
+    if not body.garmin_enabled and (db.scalar(select(Mapping.id).where(Mapping.asset_id == id)) or db.scalar(select(Activity.id).where(Activity.asset_id == id))):
+        raise HTTPException(409, 'This asset has Garmin mappings or assigned activities. Reassign them before disabling Garmin.')
     if body.in_use_since > now():
         raise HTTPException(422, 'In-use date cannot be in the future')
     for k, v in body.model_dump().items():
@@ -433,7 +439,7 @@ def ha_reading(body: s.ReadingInput, db: DBSession = Depends(session)):
 
 @app.post('/api/mappings', dependencies=[Depends(authenticated)])
 def mapping(body: s.MappingInput, db: DBSession = Depends(session)):
-    get(db, Asset, body.asset_id)
+    get(db, Asset, body.asset_id).garmin_enabled = True
     obj = db.scalar(select(Mapping).where(Mapping.activity_type == body.activity_type, Mapping.profile == body.profile))
     if obj:
         obj.asset_id = body.asset_id
@@ -465,7 +471,7 @@ def remap_activities(db: DBSession = Depends(session)):
 def assign_activity(id: int, body: s.Assignment, db: DBSession = Depends(session)):
     obj = get(db, Activity, id)
     if body.asset_id:
-        get(db, Asset, body.asset_id)
+        get(db, Asset, body.asset_id).garmin_enabled = True
         if not body.ignored and db.scalar(select(Reading.id).where(Reading.asset_id == body.asset_id, Reading.mode != 'gauge', Reading.metric.in_(['km', 'hours', 'cycles']))):
             raise HTTPException(409, 'Asset already uses sensor usage')
     for k, v in body.model_dump().items():
@@ -547,6 +553,8 @@ def sync_range(db, start_date, end_date):
 @app.post('/api/assets/{id}/garmin/sync', dependencies=[Depends(authenticated)])
 def sync_asset_history(id: int, db: DBSession = Depends(session)):
     asset = get(db,Asset,id)
+    if not asset.garmin_enabled:
+        raise HTTPException(422, 'Enable Garmin activity import for this asset before syncing')
     try:
         zone = ZoneInfo(os.getenv('TZ','Asia/Kuala_Lumpur'))
     except ZoneInfoNotFoundError:

@@ -17,6 +17,8 @@ class Asset(Base):
     notes = Column(String(4000), default='', nullable=False)
     in_use_since = Column(String(40), nullable=False, server_default='')
     time_basis = Column(String(20), default='timer', nullable=False, server_default='timer')
+    garmin_enabled = Column(Boolean, default=False, nullable=False, server_default='false')
+    tracked_metrics = Column(JSON, default=lambda: ['hours', 'cycles'], nullable=False, server_default='["km", "hours", "cycles"]')
 
 
 class IntegrationCredential(Base):
