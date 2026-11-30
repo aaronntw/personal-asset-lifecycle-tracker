@@ -1,6 +1,8 @@
 # Personal Asset Lifecycle Tracker
 
-Self-hosted React/Vite PWA + FastAPI + SQLAlchemy application for assets, physical components, maintenance and spare stock. Version **0.5.4**. PostgreSQL and SQLite use the same Alembic schema. Default timezone: `Asia/Kuala_Lumpur`; costs: MYR.
+Self-hosted React/Vite PWA + FastAPI + SQLAlchemy application for assets, physical components, maintenance and spare stock. Version **0.6.0**. PostgreSQL and SQLite use the same Alembic schema. Default timezone: `Asia/Kuala_Lumpur`; costs: MYR.
+
+Assets can be archived or restored from their detail drawer. The status filter defaults to active assets. Archive time must follow recorded usage and installation starts. Retain attached parts for storage or end all current installations for reuse. Historical Garmin activity remains eligible outside archived periods. HA rejects events inside those periods. After restore the first cumulative counter establishes a fresh baseline. Ownership fields are optional and amounts are in MYR.
 
 Standalone devices and appliances can have their own care rules and histories. Choose a setup template, assign a room/location, and optionally record model/battery information or link Home Assistant entities. Components are optional replaceable parts. See [Smart home and device care](docs/SMART-HOME.md) and [v0.5.4 release notes](docs/RELEASE-0.5.4.md).
 

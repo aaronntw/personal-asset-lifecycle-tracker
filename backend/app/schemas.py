@@ -17,7 +17,26 @@ class Input(BaseModel):
     model_config = ConfigDict(extra='forbid', allow_inf_nan=False)
 
 
+class ArchiveInput(Input):
+    effective_at: str
+    close_installations: bool = False
+    _effective = field_validator('effective_at')(timestamp)
+
+
 class AssetInput(Input):
+    purchase_date: str | None = None
+    warranty_expiry: str | None = None
+    disposal_date: str | None = None
+    purchase_price: float | None = Field(default=None, ge=0)
+    disposal_proceeds: float | None = Field(default=None, ge=0)
+    disposal_method: str | None = Field(default=None, max_length=100)
+
+    @field_validator('purchase_date', 'warranty_expiry', 'disposal_date')
+    @classmethod
+    def calendar_date(cls, value):
+        from datetime import date
+        return date.fromisoformat(value).isoformat() if value is not None else None
+
     name: str = Field(min_length=1, max_length=200)
     category: str = Field(default='Equipment', max_length=80)
     offsets: dict[str, float] = Field(default_factory=dict)

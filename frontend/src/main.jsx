@@ -42,6 +42,7 @@ function App() {
     [signed, setSigned] = useState(false),
     [ready, setReady] = useState(false),
     [online, setOnline] = useState(navigator.onLine),
+    [assetStatus, setAssetStatus] = useState("active"),
     [assetLocation, setAssetLocation] = useState("all"),
     [assetTypes,setAssetTypes] = useState([]),
     [componentFilters, setComponentFilters] = useState({asset: "all", type: [], status: "active", sort: "upcoming", direction: "asc"});
@@ -132,6 +133,12 @@ function App() {
           suggestions: [...new Set(data.assets.map((a) => a.category))].sort(),
         }),
         field("in_use_since", "In use since", "datetime-local"),
+        field("purchase_date", "Purchase date", "date", {optional:true, group:"Ownership"}),
+        field("purchase_price", "Purchase price (MYR)", "number", {optional:true, group:"Ownership", min:0}),
+        field("warranty_expiry", "Warranty expiry", "date", {optional:true, group:"Ownership"}),
+        field("disposal_date", "Disposal date", "date", {optional:true, group:"Ownership"}),
+        field("disposal_method", "Disposal method", "text", {optional:true, group:"Ownership"}),
+        field("disposal_proceeds", "Disposal proceeds (MYR)", "number", {optional:true, group:"Ownership", min:0}),
         field("model", "Model (optional)", "text", {optional:true, group:"Device details"}),
         field("battery_type", "Battery type (optional)", "text", {optional:true, group:"Device details"}),
         field("ha_battery_entity", "Battery entity (optional)", "text", {optional:true, group:"Home Assistant (optional)", help:"For example sensor.hallway_battery. An HA automation sends states to /api/ha/states."}),
@@ -151,6 +158,12 @@ function App() {
           existing ? "PUT" : "POST",
           {
             name: v.name,
+            purchase_date: v.purchase_date || null,
+            purchase_price: v.purchase_price === "" ? null : Number(v.purchase_price),
+            warranty_expiry: v.warranty_expiry || null,
+            disposal_date: v.disposal_date || null,
+            disposal_method: v.disposal_method || null,
+            disposal_proceeds: v.disposal_proceeds === "" ? null : Number(v.disposal_proceeds),
             category: v.category || "Equipment",
             template:v.template, location:(v.location || "").trim(), model:v.model || "", battery_type:v.battery_type || "",
             ha_battery_entity:(v.ha_battery_entity || "").trim(), ha_availability_entity:(v.ha_availability_entity || "").trim(),
@@ -176,6 +189,20 @@ function App() {
           }
         : {template:"custom",garmin_enabled: false, tracked_metrics: []},
     );
+  }
+  function changeArchive(asset) {
+    if (asset.archived) {
+      form("Restore " + asset.name, [], () => api(`/assets/${asset.id}/restore`, "POST"), {}, "Restore asset");
+      return;
+    }
+    const parts = data.installations.filter(i => i.asset_id === asset.id && !i.ended_at);
+    const fields = [field("effective_at", "Archive effective at", "datetime-local", {max:localDateTime(new Date())})];
+    if (parts.length) fields.push(field("close_installations", "End all current installations", "checkbox", {
+      help: "Installed: " + parts.map(i => componentName(i.component_id)).join(", ") + ". Leave unchecked to keep these parts attached."
+    }));
+    form("Archive " + asset.name, fields, v => api(`/assets/${asset.id}/archive`, "POST", {
+      effective_at:new Date(v.effective_at).toISOString(), close_installations:!!v.close_installations
+    }), {}, "Archive asset");
   }
   function addComponent(existing, duplicate = false) {
     const editing = !!existing && !duplicate;
@@ -501,7 +528,7 @@ function App() {
         </nav>
         <div className="sidebar-footer">
           <span>Personal Asset Lifecycle Tracker</span>
-          <small>v0.5.4 · {data.settings.timezone}</small>
+          <small>v0.6.0 · {data.settings.timezone}</small>
           <button
             className="ghost"
             onClick={() =>
@@ -674,11 +701,12 @@ function App() {
           {page === "Assets" && (
             <>
               <div className="component-filters">
+              <label>Status<select value={assetStatus} onChange={e => setAssetStatus(e.target.value)}><option value="active">Active</option><option value="archived">Archived</option><option value="all">All assets</option></select></label>
               <MultiFilter label="Asset type / category" choices={[...new Set(data.assets.map(a => a.category))].sort().map(t => ({value:t,label:t || "No category"}))} selected={assetTypes} onChange={setAssetTypes}/>
               <label className="location-filter">Location<select value={assetLocation} onChange={e => setAssetLocation(e.target.value)}><option value="all">All locations</option><option value="">No location</option>{[...new Set(data.assets.map(a => a.location).filter(Boolean))].sort().map(l => <option key={l} value={l}>{l}</option>)}</select></label>
-              <button className="ghost" onClick={() => {setAssetTypes([]);setAssetLocation("all");}}>Reset filters</button>
+              <button className="ghost" onClick={() => {setAssetTypes([]);setAssetLocation("all");setAssetStatus("active");}}>Reset filters</button>
               </div>
-              <CollectionView key="assets" items={assetList(data.assets,assetLocation,assetTypes)} kind="assets" getSummary={a => recordSummary(a,"assets")} onLog={a => logAsset(a)} groups={{location:{label:"Location",value:a => a.location},type:{label:"Type / category",value:a => a.category}}}
+              <CollectionView key="assets" items={assetList(data.assets.filter(a => assetStatus === "all" || a.archived === (assetStatus === "archived")),assetLocation,assetTypes)} kind="assets" getSummary={a => recordSummary(a,"assets")} onLog={a => logAsset(a)} groups={{location:{label:"Location",value:a => a.location},type:{label:"Type / category",value:a => a.category}}}
                 renderMenu={a => <><button className="ghost" onClick={() => addAsset(a)}>Edit asset</button><button className="ghost" onClick={() => rule(a,null,"asset")}>Add care rule</button><button className="ghost" onClick={() => logAsset(a,null,"delete")}>Delete asset</button></>}
                 renderDetail={a => (
                 <section className="panel" key={a.id}>
@@ -688,6 +716,9 @@ function App() {
                       Edit details
                     </button>
                   </div>
+                  <p>{a.archived ? "Archived" : "Active"} <button className="ghost" onClick={() => changeArchive(a)}>{a.archived ? "Restore asset" : "Archive asset"}</button></p>
+                  {a.archive_periods.map(p => <small key={p.start}>Archived {date(p.start)}{p.end && ` · Restored ${date(p.end)}`}</small>)}
+                  <p>{[a.purchase_date && "Purchased "+a.purchase_date, a.purchase_price != null && "Purchase MYR "+fmt(a.purchase_price), a.warranty_expiry && "Warranty until "+a.warranty_expiry, a.disposal_date && "Disposed "+a.disposal_date, a.disposal_method, a.disposal_proceeds != null && "Proceeds MYR "+fmt(a.disposal_proceeds)].filter(Boolean).join(" · ")}</p>
                   {pictureGallery(a,"assets")}
                   <small>{[a.location,a.model,a.battery_type && `Battery: ${a.battery_type}`].filter(Boolean).join(" · ")}</small>
                   <DeviceStatus asset={a} date={date}/>

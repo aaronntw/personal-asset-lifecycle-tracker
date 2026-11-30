@@ -11,7 +11,7 @@ import httpx
 from pydantic import ValidationError
 from sqlalchemy import select
 from .config import secret
-from .models import Activity, Mapping, Reading
+from .models import Activity, Asset, Mapping, Reading
 from .schemas import GarminRow
 
 HOST = 'https://personal.connectapi.garmin.com'
@@ -115,6 +115,9 @@ def import_rows(db, rows):
             mapping = db.scalar(select(Mapping).where(Mapping.activity_type == kind, Mapping.profile == profile))
             activity.asset_id = mapping.asset_id if mapping else None
             activity.profile = profile
+        if activity.asset_id and db.get(Asset, activity.asset_id).archived_at(at):
+            activity.asset_id = None
+            activity.assigned = False
         if activity.asset_id and db.scalar(select(Reading.id).where(Reading.asset_id == activity.asset_id, Reading.metric.in_(['km', 'hours', 'cycles']), Reading.mode != 'gauge')):
             raise ValueError('Mapped asset already uses sensor usage; use a separate asset to prevent double counting')
         activity.name = row.activityName
@@ -142,6 +145,8 @@ def apply_mappings(db, activity_type=None, profile=None):
     changed = 0
     for activity in db.scalars(query):
         target = mappings.get((activity.activity_type, activity.profile))
+        if target and db.get(Asset, target).archived_at(activity.occurred_at):
+            target = None
         if target == activity.asset_id:
             continue
         if target and not activity.ignored and db.scalar(select(Reading.id).where(
