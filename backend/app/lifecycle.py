@@ -43,7 +43,7 @@ def usage_events(db, asset_id):
             continue
         delta = r.value
         if r.mode == 'counter':
-            key = (r.source, r.metric)
+            key = (r.source, r.metric, sum(1 for p in asset.archive_periods if p["end"] and p["end"] <= r.occurred_at))
             # First counter is a baseline; initialise asset offsets for prior mileage.
             delta = r.value - counters.get(key, r.value)
             counters[key] = r.value
@@ -105,7 +105,7 @@ def asset_rule_status(db, rule):
         warning = value >= rule.threshold*rule.warning_percent/100
         progress = value/rule.threshold*100
     state = 'unknown' if stale else 'overdue' if due else 'due soon' if warning else 'healthy'
-    if not rule.enabled:
+    if not rule.enabled or asset.archived:
         state = 'inactive'
     return dict(id=rule.id, scope='asset', asset_id=asset.id, component_id=None, component=asset.name,
         name=rule.name,action=rule.action,metric=rule.metric,value=round(value,3),threshold=rule.threshold,
@@ -152,7 +152,9 @@ def rule_status(db, rule):
         warning = value >= rule.threshold * rule.warning_percent / 100
         progress = value / rule.threshold * 100
     state = 'unknown' if stale else 'overdue' if due else 'due soon' if warning else 'healthy'
-    if not rule.enabled or component.retired:
+    owner = db.scalar(select(Asset).join(Installation, Installation.asset_id == Asset.id).where(
+        Installation.component_id == component.id, Installation.ended_at == None))
+    if not rule.enabled or component.retired or (owner and owner.archived):
         state = 'inactive'
     return dict(id=rule.id, component_id=component.id, component=component.name, name=rule.name,
                 action=rule.action, metric=rule.metric, value=round(value, 3), threshold=rule.threshold,

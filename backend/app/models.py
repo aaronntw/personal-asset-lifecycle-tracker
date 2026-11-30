@@ -23,6 +23,22 @@ class Asset(Base):
     location = Column(String(120), default='', nullable=False, server_default='')
     model = Column(String(200), default='', nullable=False, server_default='')
     battery_type = Column(String(100), default='', nullable=False, server_default='')
+    archive_periods = Column(JSON, nullable=False, default=list, server_default='[]')
+    purchase_date = Column(String(10))
+    warranty_expiry = Column(String(10))
+    purchase_price = Column(Float)
+    disposal_date = Column(String(10))
+    disposal_method = Column(String(100))
+    disposal_proceeds = Column(Float)
+
+    def archived_at(self, at):
+        return any(period['start'] <= at and (period['end'] is None or at < period['end'])
+                   for period in self.archive_periods)
+
+    @property
+    def archived(self):
+        return bool(self.archive_periods and self.archive_periods[-1]['end'] is None)
+
     ha_battery_entity = Column(String(200), default='', nullable=False, server_default='')
     ha_availability_entity = Column(String(200), default='', nullable=False, server_default='')
 

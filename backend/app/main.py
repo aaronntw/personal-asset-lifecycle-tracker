@@ -36,7 +36,7 @@ async def lifespan(app):
         scheduler.shutdown(wait=False)
 
 
-app = FastAPI(title='Personal Asset Lifecycle Tracker', version='0.5.4', lifespan=lifespan,
+app = FastAPI(title='Personal Asset Lifecycle Tracker', version='0.6.0', lifespan=lifespan,
               docs_url=None, redoc_url=None, openapi_url=None)
 app.include_router(pictures_router)
 
@@ -91,7 +91,7 @@ def lock(db, model, id):
 @app.get('/api/health')
 def health(db: DBSession = Depends(session)):
     db.execute(text('SELECT 1'))
-    return {'status': 'ok', 'version': os.getenv('APP_VERSION', '0.5.4')}
+    return {'status': 'ok', 'version': os.getenv('APP_VERSION', '0.6.0')}
 
 
 @app.post('/api/auth/login')
@@ -111,7 +111,7 @@ def logout(response: Response):
 
 @app.get('/api/state', dependencies=[Depends(authenticated)])
 def state(db: DBSession = Depends(session)):
-    assets = [{**row(a), 'metrics': asset_metrics(db, a), 'garmin':garmin_totals(db,a), 'device':device_status(db,a)} for a in db.scalars(select(Asset).order_by(Asset.id))]
+    assets = [{**row(a), 'archived': a.archived, 'metrics': asset_metrics(db, a), 'garmin':garmin_totals(db,a), 'device':device_status(db,a)} for a in db.scalars(select(Asset).order_by(Asset.id))]
     components = []
     for c in db.scalars(select(Component).order_by(Component.id)):
         active = db.scalar(select(Installation).where(Installation.component_id == c.id, Installation.ended_at == None))
@@ -134,13 +134,15 @@ def state(db: DBSession = Depends(session)):
 def add_asset(body: s.AssetInput, db: DBSession = Depends(session)):
     if body.in_use_since > now():
         raise HTTPException(422, 'In-use date cannot be in the future')
-    return save(db, Asset(**body.model_dump()))
+    result = save(db, Asset(**body.model_dump()))
+    result.pop('archive_periods')
+    return result
 
 
 @app.put('/api/assets/{id}', dependencies=[Depends(authenticated)])
 def edit_asset(id: int, body: s.AssetInput, db: DBSession = Depends(session)):
     obj = get(db, Asset, id)
-    for name in ('template','location','model','battery_type','ha_battery_entity','ha_availability_entity'):
+    for name in ('purchase_date','purchase_price','warranty_expiry','disposal_date','disposal_method','disposal_proceeds','template','location','model','battery_type','ha_battery_entity','ha_availability_entity'):
         if name not in body.model_fields_set:
             setattr(body,name,getattr(obj,name))
     if 'garmin_enabled' not in body.model_fields_set:
@@ -153,7 +155,43 @@ def edit_asset(id: int, body: s.AssetInput, db: DBSession = Depends(session)):
         raise HTTPException(422, 'In-use date cannot be in the future')
     for k, v in body.model_dump().items():
         setattr(obj, k, v)
-    return save(db, obj)
+    result = save(db, obj)
+    result.pop('archive_periods')
+    return result
+
+
+@app.post('/api/assets/{id}/archive', dependencies=[Depends(authenticated)])
+def archive_asset(id: int, body: s.ArchiveInput, db: DBSession = Depends(session)):
+    asset = lock(db, Asset, id)
+    at = body.effective_at
+    if asset.archived:
+        raise HTTPException(409, 'Asset is already archived')
+    if at > now() or at < asset.in_use_since or (asset.archive_periods and at < asset.archive_periods[-1]['end']):
+        raise HTTPException(422, 'Choose an archive time within the current active period')
+    for model, column in ((Reading, Reading.occurred_at), (Activity, Activity.occurred_at),
+                          (DeviceState, DeviceState.occurred_at), (Installation, Installation.started_at)):
+        if db.scalar(select(model.id).where(model.asset_id == id, column >= at)):
+            raise HTTPException(409, 'Choose an archive time after the latest recorded usage or installation')
+    installed = list(db.scalars(select(Installation).where(Installation.asset_id == id, Installation.ended_at == None)))
+    attached = {item.component_id for item in installed}
+    for item in db.scalars(select(Notification).where(Notification.status.in_(['pending','failed']))):
+        payload = item.payload
+        if payload.get('event') == 'maintenance_due' and (payload.get('asset_id') == id or payload.get('component_id') in attached):
+            item.status = 'suppressed'
+    if body.close_installations:
+        for item in installed:
+            item.ended_at = at
+    asset.archive_periods = [*asset.archive_periods, {'start': at, 'end': None}]
+    return save(db, asset)
+
+
+@app.post('/api/assets/{id}/restore', dependencies=[Depends(authenticated)])
+def restore_asset(id: int, db: DBSession = Depends(session)):
+    asset = lock(db, Asset, id)
+    if not asset.archived:
+        raise HTTPException(409, 'Asset is already active')
+    asset.archive_periods = [*asset.archive_periods[:-1], {**asset.archive_periods[-1], 'end': now()}]
+    return save(db, asset)
 
 
 @app.post('/api/asset-rules', dependencies=[Depends(authenticated)])
@@ -231,6 +269,8 @@ def ha_device_state(body: s.HAStateInput, db: DBSession = Depends(session)):
     count = 0
     for asset in assets:
         lock(db,Asset,asset.id)
+        if asset.archived_at(body.occurred_at):
+            raise HTTPException(409, 'Asset was archived at the device state time')
         for kind,entity in [('battery',asset.ha_battery_entity),('availability',asset.ha_availability_entity)]:
             if entity != body.entity_id:
                 continue
@@ -289,7 +329,9 @@ def add_component(body: s.ComponentInput, db: DBSession = Depends(session)):
 
 def record_installation(db, component, asset_id, started_at=None):
     id = component.id
-    get(db, Asset, asset_id)
+    asset = lock(db, Asset, asset_id)
+    if asset.archived or asset.archived_at(started_at or now()):
+        raise HTTPException(409, 'Cannot install on an archived asset')
     if component.retired:
         raise HTTPException(409, 'Retired components cannot be installed')
     if component.parent_id:
@@ -560,12 +602,14 @@ def maintenance(id: int, body: s.MaintenanceInput, db: DBSession = Depends(sessi
 
 
 def ingest(body, db):
-    lock(db, Asset, body.asset_id)
+    asset = lock(db, Asset, body.asset_id)
     existing = db.scalar(select(Reading).where(Reading.asset_id == body.asset_id, Reading.source == body.source, Reading.external_id == body.external_id))
     if existing:
         if any(getattr(existing, k) != v for k, v in body.model_dump().items()):
             raise HTTPException(409, 'Reading ID already exists with different data')
         return row(existing)
+    if asset.archived_at(body.occurred_at):
+        raise HTTPException(409, 'Asset was archived at the reading time')
     if (body.metric == 'condition') != (body.mode == 'gauge'):
         raise HTTPException(422, 'Condition requires gauge mode; other metrics use counter or delta')
     if body.mode != 'gauge':
@@ -627,7 +671,10 @@ def remap_activities(db: DBSession = Depends(session)):
 def assign_activity(id: int, body: s.Assignment, db: DBSession = Depends(session)):
     obj = get(db, Activity, id)
     if body.asset_id:
-        get(db, Asset, body.asset_id).garmin_enabled = True
+        asset = lock(db, Asset, body.asset_id)
+        if asset.archived_at(obj.occurred_at):
+            raise HTTPException(409, 'Asset was archived at the activity time')
+        asset.garmin_enabled = True
         if not body.ignored and db.scalar(select(Reading.id).where(Reading.asset_id == body.asset_id, Reading.mode != 'gauge', Reading.metric.in_(['km', 'hours', 'cycles']))):
             raise HTTPException(409, 'Asset already uses sensor usage')
     for k, v in body.model_dump().items():
@@ -730,6 +777,8 @@ def evaluate_rules(db: DBSession = Depends(session)):
 @app.post('/api/notifications/{id}/retry', dependencies=[Depends(authenticated)])
 def retry(id: int, db: DBSession = Depends(session)):
     obj = get(db, Notification, id)
+    if obj.status == 'suppressed':
+        raise HTTPException(409, 'This reminder was suppressed at archival')
     obj.status, obj.next_at, obj.attempts = 'pending', now(), 0
     return save(db, obj)
 
