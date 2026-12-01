@@ -174,7 +174,7 @@ class ReadingInput(Input):
 class MappingInput(Input):
     activity_type: str = Field(min_length=1, max_length=100)
     profile: Profile
-    asset_id: int
+    asset_id: int | None = None
 
 
 class Assignment(Input):

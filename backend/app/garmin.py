@@ -173,6 +173,7 @@ def import_coverage(db):
             'ignored':sum(bool(a.ignored) for a in activities),
             'missing':sum(bool(a.missing) for a in activities),
             'legacy_durations':sum(a.duration_seconds is None and a.moving_seconds is None and a.elapsed_seconds is None for a in active),
+            'activity_types':sorted({a.activity_type for a in activities}),
             'by_type':sorted(types.values(), key=lambda g:(g['activity_type'],g['profile']))}
 
 

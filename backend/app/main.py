@@ -639,7 +639,8 @@ def ha_reading(body: s.ReadingInput, db: DBSession = Depends(session)):
 
 @app.post('/api/mappings', dependencies=[Depends(authenticated)])
 def mapping(body: s.MappingInput, db: DBSession = Depends(session)):
-    get(db, Asset, body.asset_id).garmin_enabled = True
+    if body.asset_id is not None:
+        get(db, Asset, body.asset_id).garmin_enabled = True
     obj = db.scalar(select(Mapping).where(Mapping.activity_type == body.activity_type, Mapping.profile == body.profile))
     if obj:
         obj.asset_id = body.asset_id

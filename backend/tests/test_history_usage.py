@@ -58,3 +58,28 @@ def test_short_pages_are_followed_until_empty_and_repeats_fail_closed():
         return httpx.Response(200,text=TOKEN) if 'token' in request.url.path else httpx.Response(200,json=[activity(1)])
     with pytest.raises(GarminError,match='repeated'):
         GarminClient(transport=httpx.MockTransport(repeat)).fetch('2020-01-01','2025-01-01',api_key='test-key')
+
+
+def test_optional_default_gear_and_manual_overrides(client):
+    from backend.tests.test_api import activity, post, setup_component
+
+    bike, shoe = setup_component(client)
+    key = {'activity_type':'cycling', 'profile':'outdoor'}
+    assert post(client, '/mappings', key)['asset_id'] is None
+    rides = [{**activity(i, 100110), 'activityType':{'typeKey':'cycling'}} for i in (1, 2)]
+    post(client, '/garmin/import', rides)
+    state = client.get('/api/state').json()
+    assert 'cycling' in state['garmin_import']['activity_types']
+    assert all(a['asset_id'] is None for a in state['activities'])
+    manual_id = state['activities'][0]['id']
+    assert client.put(f'/api/activities/{manual_id}', json={
+        'asset_id':None, 'profile':'outdoor'}).is_success
+    assert post(client, '/mappings', {**key, 'asset_id':bike['id']})['updated_activities'] == 1
+    state = client.get('/api/state').json()
+    assert state['components'][0]['metrics']['km'] == 100.11
+    assert post(client, '/mappings', {**key, 'asset_id':None})['updated_activities'] == 1
+    post(client, '/garmin/import', rides)
+    state = client.get('/api/state').json()
+    assert state['components'][0]['metrics'].get('km', 0) == 0
+    assert all(a['asset_id'] is None for a in state['activities'])
+    assert next(a for a in state['activities'] if a['id'] == manual_id)['assigned']

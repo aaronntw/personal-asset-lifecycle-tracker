@@ -193,7 +193,7 @@ class Mapping(Base):
     id = Column(Integer, primary_key=True)
     activity_type = Column(String(100), nullable=False)
     profile = Column(String(20), nullable=False)
-    asset_id = Column(Integer, ForeignKey('assets.id'), nullable=False)
+    asset_id = Column(Integer, ForeignKey('assets.id'), nullable=True)
     __table_args__ = (UniqueConstraint('activity_type', 'profile'),)
 
 
