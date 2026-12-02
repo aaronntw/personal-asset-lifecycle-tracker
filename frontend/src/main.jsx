@@ -1039,7 +1039,7 @@ function App() {
                   </tbody>
                 </table>
                 {!data.activities.length && (
-                  <Empty text="No activities imported. Set a default gear mapping, then import a date range." />
+                  <Empty text="No activities imported. Sync a date range to load Garmin activities." />
                 )}
               </section>
             </>
@@ -1169,19 +1169,23 @@ function App() {
                         [
                           field(
                             "activity_type",
-                            "Official activity type key (e.g. road_cycling)",
+                            "Garmin activity type", "text", {
+                              suggestions: [...new Set([...data.garmin_import.activity_types, ...data.mappings.map(m => m.activity_type)])].sort(),
+                              help: "Choose an imported type or enter an exact Garmin type key.",
+                            },
                           ),
                           field("profile", "Profile", "select", {
                             options: profiles,
                           }),
-                          field("asset_id", "Default gear", "select", {
-                            options: options(data.assets),
+                          field("asset_id", "Default gear (optional)", "select", {
+                            options: options(data.assets, true),
                           }),
                         ],
                         (v) =>
                           api("/mappings", "POST", {
                             ...v,
-                            asset_id: Number(v.asset_id),
+                            activity_type: v.activity_type.trim(),
+                            asset_id: v.asset_id ? Number(v.asset_id) : null,
                           }),
                       )
                     }
