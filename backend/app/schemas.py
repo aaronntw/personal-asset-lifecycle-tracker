@@ -117,12 +117,27 @@ class AssetRuleInput(RuleInput):
 
 
 class DatedMaintenanceInput(Input):
+    title: str = Field(default='', max_length=200)
+
+    @field_validator('title')
+    @classmethod
+    def clean_title(cls, value):
+        if not value.strip():
+            raise ValueError('Enter a title')
+        return value.strip()
+
     occurred_at: str | None = None
 
     @field_validator('occurred_at')
     @classmethod
     def performed_timestamp(cls, value):
         return timestamp(value) if value is not None else None
+
+
+class CareEdit(DatedMaintenanceInput):
+    title: str = Field(min_length=1, max_length=200)
+    note: str = Field(max_length=4000)
+    cost: float = Field(ge=0)
 
 
 class AssetMaintenanceInput(DatedMaintenanceInput):
