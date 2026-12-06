@@ -112,6 +112,7 @@ class AssetRule(Base):
 
 class AssetMaintenance(Base):
     __tablename__ = 'asset_maintenance'
+    title = Column(String(200), nullable=False, default='', server_default='')
     id = Column(Integer, primary_key=True)
     asset_id = Column(Integer, ForeignKey('assets.id'), nullable=False)
     rule_id = Column(Integer, ForeignKey('asset_rules.id'), nullable=True)
@@ -145,6 +146,7 @@ class StockMove(Base):
 
 class Maintenance(Base):
     __tablename__ = 'maintenance'
+    title = Column(String(200), nullable=False, default='', server_default='')
     id = Column(Integer, primary_key=True)
     component_id = Column(Integer, ForeignKey('components.id'), nullable=False)
     rule_id = Column(Integer, ForeignKey('rules.id'), nullable=True)

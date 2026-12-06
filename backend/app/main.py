@@ -247,11 +247,11 @@ def asset_maintenance(id: int, body: s.AssetMaintenanceInput, db: DBSession = De
         rule = get(db,AssetRule,body.rule_id)
         if rule.asset_id != id or rule.action != body.action:
             raise HTTPException(422,'Rule does not match this asset and action')
-    elif body.action == 'service':
+    elif body.action == 'service' and not body.title:
         raise HTTPException(422,'Choose the care rule to reset')
     if body.inventory_id:
         stock_move(db,body.inventory_id,-body.quantity,0,'Asset care: '+asset.name,at)
-    event = AssetMaintenance(asset_id=id,rule_id=body.rule_id,action=body.action,note=body.note,cost=body.cost,created_at=at)
+    event = AssetMaintenance(asset_id=id,title=body.title,rule_id=body.rule_id,action=body.action,note=body.note,cost=body.cost,created_at=at)
     db.add(event)
     db.flush()
     evaluate(db)
@@ -519,6 +519,43 @@ def care_timestamp(value, start):
     return at
 
 
+@app.put('/api/{scope}/{owner_id}/maintenance/{event_id}', dependencies=[Depends(authenticated)])
+def edit_care(scope: str, owner_id: int, event_id: int, body: s.CareEdit, db: DBSession = Depends(session)):
+    if scope == 'assets':
+        owner = lock(db, Asset, owner_id)
+        model, owner_column, start = AssetMaintenance, AssetMaintenance.asset_id, owner.in_use_since
+    elif scope == 'components':
+        owner = lock(db, Component, owner_id)
+        model, owner_column, start = Maintenance, Maintenance.component_id, owner.created_at
+    else:
+        raise HTTPException(404, 'Unknown care history')
+    event = db.scalar(select(model).where(model.id == event_id, owner_column == owner_id))
+    if event is None:
+        raise HTTPException(404, 'Care entry does not belong to this item')
+    if event.action == 'remove' and body.cost:
+        raise HTTPException(422, 'Removal cannot record a cost')
+    if body.occurred_at and body.occurred_at != event.created_at:
+        if scope == 'components' and event.action in ('replace', 'remove'):
+            raise HTTPException(409, 'This date records a component lifecycle transition. Edit the title, notes or cost instead.')
+        # Historical stock movements have no event foreign key. Even renamed
+        # items must be protected when a care debit shares this timestamp.
+        prefix = 'Asset care: ' if scope == 'assets' else 'Maintenance: '
+        if event.action != 'inspect' and db.scalar(select(StockMove.id).where(
+                StockMove.created_at == event.created_at, StockMove.delta < 0, StockMove.note.startswith(prefix))):
+            raise HTTPException(409, 'A care stock movement shares this timestamp. Its date must be preserved.')
+        at = care_timestamp(body.occurred_at, start)
+        if scope == 'components' and owner.retired:
+            retired_at = db.scalar(select(Maintenance.created_at).where(
+                Maintenance.component_id == owner_id, Maintenance.action == 'replace').order_by(Maintenance.created_at))
+            if retired_at and at > retired_at:
+                raise HTTPException(422, 'Performed at cannot follow retirement')
+        event.created_at = at
+        db.flush()
+        evaluate(db)
+    event.title, event.note, event.cost = body.title, body.note, body.cost
+    return save(db, event)
+
+
 def validate_lifecycle_end(db, component, at):
     # Replacing in the current installation is safe to backdate. Earlier
     # transfers, removals or later care records must not silently be rewritten.
@@ -571,11 +608,11 @@ def maintenance(id: int, body: s.MaintenanceInput, db: DBSession = Depends(sessi
         rule = get(db, Rule, body.rule_id)
         if rule.component_id != id or rule.action != body.action:
             raise HTTPException(422, 'Rule does not match this component and action')
-    if body.action == 'service' and not body.rule_id:
+    if body.action == 'service' and not body.rule_id and not body.title:
         raise HTTPException(422, 'Choose the service rule to reset')
     if body.inventory_id:
         stock_move(db, body.inventory_id, -body.quantity, 0, 'Maintenance: ' + component.name,at)
-    event = Maintenance(component_id=id, rule_id=body.rule_id, action=body.action, note=body.note, cost=body.cost,created_at=at)
+    event = Maintenance(component_id=id,title=body.title, rule_id=body.rule_id, action=body.action, note=body.note, cost=body.cost,created_at=at)
     db.add(event)
     db.flush()
     replacement_id = None
