@@ -1,4 +1,4 @@
-const CACHE = 'lifecycle-shell-v1';
+const CACHE = 'lifecycle-shell-v2';
 self.addEventListener('install', event => { event.waitUntil(caches.open(CACHE).then(c => c.addAll(['/offline.html', '/icon.svg']))); self.skipWaiting(); });
 self.addEventListener('activate', event => { event.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(k => k !== CACHE).map(k => caches.delete(k))))); self.clients.claim(); });
 // Private API responses and authenticated application data are never cached.

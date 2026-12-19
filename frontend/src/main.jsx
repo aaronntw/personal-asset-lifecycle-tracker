@@ -7,6 +7,8 @@ import { assetTemplates } from "./templates";
 import { assetList } from "./filters";
 import CollectionView from "./CollectionView";
 import ComponentHistory from "./ComponentHistory";
+import {Icon, ThemeToggle} from "./UI";
+import {initialTheme, applyTheme, saveTheme} from "./theme";
 
 const pages = [
   "Overview",
@@ -33,6 +35,9 @@ const field = (name, label, type = "text", extra = {}) => ({
 });
 
 function App() {
+  const [theme,setTheme] = useState(initialTheme);
+  useEffect(() => applyTheme(theme),[theme]);
+  const toggleTheme = () => {const next=theme === "dark" ? "light" : "dark";setTheme(next);saveTheme(next);};
   const [data, setData] = useState(null),
     [page, setPage] = useState("Overview"),
     [error, setError] = useState(""),
@@ -106,7 +111,7 @@ function App() {
     const next=rules.slice().sort((a,b) => (priority[b.state]-priority[a.state]) || b.progress-a.progress)[0];
     const owner=scope === "assets" ? item : data.assets.find(a => a.id === activeInstall(item.id)?.asset_id);
     const selected=owner?.tracked_metrics || [];
-    return {children:assignedComponents(data,item,scope),name:item.name,type:scope === "assets" ? item.category : item.component_type,
+    return {icon:{smart_sensor:"sensor",appliance:"appliance",vehicle:"vehicle"}[item.template],children:assignedComponents(data,item,scope),name:item.name,type:scope === "assets" ? item.category : item.component_type,
       context:scope === "assets" ? item.location : assetName(activeInstall(item.id)?.asset_id),
       usage:selected.length ? selected.slice(0,2).map(m => `${fmt(item.metrics[m])} ${m}`).join(" · ") : `${fmt(Math.floor(item.metrics.days || 0))} days in use`,
       state:item.retired ? "inactive" : next?.state || "none", retired:item.retired,
@@ -433,15 +438,11 @@ function App() {
   if (!signed)
     return (
       <main className="login">
-        <div className="brand">
-          <img src="/icon.svg" alt="" /> Lifecycle
-        </div>
-        <h1>
-          Care for what
-          <br />
-          keeps you moving.
-        </h1>
-        <p>Sign in to your Personal Asset Lifecycle Tracker.</p>
+        <div className="login-tools"><ThemeToggle theme={theme} onToggle={toggleTheme}/></div>
+        <div className="brand"><img src="/icon.svg" alt=""/><div>Asset Tracker<small>Personal lifecycle workspace</small></div></div>
+        <span className="login-symbol"><Icon name="asset" size={36}/></span>
+        <h1>Good things deserve<br/>a longer life.</h1>
+        <p>Sign in to care for your home, equipment and everyday essentials.</p>
         {error && (
           <p role="alert" className="error">
             {error}
@@ -477,57 +478,26 @@ function App() {
   const counts = totals(data.statuses);
   return (
     <div className="shell">
-      <aside>
-        <div className="brand">
-          <img src="/icon.svg" alt="" /> Lifecycle
+      <a className="skip-link" href="#main-content">Skip to content</a>
+      <header className="app-header">
+        <div className="header-inner">
+          <div className="topbar">
+            <div className="brand"><img src="/icon.svg" alt=""/><div>Asset Tracker<small>Personal lifecycle workspace</small></div></div>
+            <div className="header-actions">
+              <ThemeToggle theme={theme} onToggle={toggleTheme}/>
+              <button className="secondary icon-button" aria-label="Refresh data" title="Refresh data" disabled={busy} onClick={load}><Icon name="refresh" size={18}/></button>
+              <button className="ghost sign-out" aria-label="Sign out" onClick={() => run(async () => {await api("/auth/logout","POST");setSigned(false);setData(null);},"Signed out")}><Icon name="logout" size={18}/><span>Sign out</span></button>
+            </div>
+          </div>
+          <nav aria-label="Main navigation">{pages.map((p,i) => <button key={p} className={page === p ? "selected" : ""} aria-current={page === p ? "page" : undefined} onClick={() => {setPage(p);setError("");window.scrollTo({top:0,behavior:"instant"});}}><Icon name={["overview","asset","component","inventory","activity","integration","history"][i]} size={18}/>{p}</button>)}</nav>
         </div>
-        <p className="eyebrow">ASSET WORKSPACE</p>
-        <nav>
-          {pages.map((p, i) => (
-            <button
-              key={p}
-              className={page === p ? "selected" : ""}
-              onClick={() => {
-                setPage(p);
-                setError("");
-              }}
-            >
-              <span aria-hidden="true">
-                {["◈", "▣", "⚙", "▤", "◎", "⌘", "◷"][i]}
-              </span>
-              {p}
-            </button>
-          ))}
-        </nav>
-        <div className="sidebar-footer">
-          <span>Personal Asset Lifecycle Tracker</span>
-          <small>v0.5.4 · {data.settings.timezone}</small>
-          <button
-            className="ghost"
-            onClick={() =>
-              run(async () => {
-                await api("/auth/logout", "POST");
-                setSigned(false);
-                setData(null);
-              }, "Signed out")
-            }
-          >
-            Sign out
-          </button>
-        </div>
-      </aside>
+      </header>
       <div className="workspace">
-        <header>
-          <span>YOUR EQUIPMENT, WELL CARED FOR</span>
-          <button className="ghost" disabled={busy} onClick={load}>
-            Refresh
-          </button>
-        </header>
-        <main>
+        <main id="main-content" tabIndex={-1}>
           <div className="page-title">
             <div>
-              <p className="eyebrow">LIFECYCLE / {page.toUpperCase()}</p>
-              <h1>{page === "Overview" ? "Keep good things going." : page}</h1>
+              <p className="eyebrow">YOUR PERSONAL WORKSPACE</p>
+              <h1>{page === "Overview" ? "Your assets, at a glance." : page}</h1>
               <p>
                 {
                   {
@@ -548,7 +518,7 @@ function App() {
                 }
               </p>
             </div>
-            <button
+            <button className="primary page-action"
               onClick={() =>
                 page === "Assets"
                   ? addAsset()
@@ -578,13 +548,13 @@ function App() {
               }
               disabled={busy}
             >
-              {page === "Assets"
-                ? "+ Add asset"
+              <Icon name="plus" size={18}/>{page === "Assets"
+                ? "Add asset"
                 : page === "Components"
-                  ? "+ Add component"
+                  ? "Add component"
                   : page === "Inventory"
-                    ? "+ Add stock item"
-                    : "+ Record measurement"}
+                    ? "Add stock item"
+                    : "Record measurement"}
             </button>
           </div>
           {!online && (
@@ -610,30 +580,13 @@ function App() {
           )}
           {page === "Overview" && (
             <>
-              <section className="stats">
-                <Stat
-                  label="Assets in your care"
-                  value={data.assets.length}
-                  sub={`${active.length} active components`}
-                />
-                <Stat
-                  label="Due soon"
-                  value={counts.soon}
-                  sub="Plan your next service"
-                />
-                <Stat
-                  label="Overdue"
-                  value={counts.overdue}
-                  sub="Ready for your attention"
-                  accent
-                />
-                <Stat
-                  label="Low stock"
-                  value={
-                    data.inventory.filter((i) => i.quantity <= i.minimum).length
-                  }
-                  sub="Spare items to replenish"
-                />
+              <section className="stats" aria-label="Workspace summary">
+                <Stat label="Assets" value={data.assets.length} sub="Equipment & everyday essentials" icon="asset" tone="blue" onClick={() => setPage("Assets")}/>
+                <Stat label="Active components" value={active.length} sub="Parts in your care" icon="component" tone="violet" onClick={() => setPage("Components")}/>
+                <Stat label="Due soon" value={counts.soon} sub="Plan your next service" icon="clock" tone="amber"/>
+                <Stat label="Overdue" value={counts.overdue} sub="Ready for your attention" icon="alert" tone="red"/>
+                <Stat label="Low stock" value={data.inventory.filter(i => i.quantity <= i.minimum).length} sub="Spares to replenish" icon="inventory" tone="amber" onClick={() => setPage("Inventory")}/>
+                <Stat label="Care records" value={data.maintenance.length + data.asset_maintenance.length} sub="Inspections, services & replacements" icon="history" tone="green" onClick={() => setPage("History")}/>
               </section>
               <section className="panel">
                 <div className="section-title">
@@ -663,7 +616,7 @@ function App() {
                   empty="Nothing needs attention right now. Add care rules to an asset or component to start tracking."
                 />
               </section>
-              <h2>Your assets</h2>
+              <div className="section-title overview-assets-title"><div><p className="eyebrow">YOUR COLLECTION</p><h2>Everything in your care</h2></div><button className="secondary" onClick={() => setPage("Assets")}>View all assets</button></div>
               <AssetCards
                 assets={data.assets}
                 getChildren={a => assignedComponents(data,a,"assets")}
@@ -1272,7 +1225,7 @@ function App() {
           )}
         </main>
         <footer>
-          Built for a longer useful life.{" "}
+          <span>Personal Asset Lifecycle Tracker <b>v0.6.0</b></span>
           <span>
             {online ? "Online" : "Offline"} · MYR · {data.settings.timezone}
           </span>
@@ -1302,19 +1255,14 @@ function PictureGallery({pictures,settings,busy,error,onUpload,onRemove}) {
 function MultiFilter({label,choices,selected,onChange}) {
   return <div className="multi-filter"><span>{label}</span><details><summary>{selected.length ? `${selected.length} selected` : "All types"}</summary><fieldset><legend>{label}</legend>{choices.map(o => <label key={o.value}><input type="checkbox" checked={selected.includes(o.value)} onChange={e => onChange(e.target.checked ? [...selected,o.value] : selected.filter(v => v !== o.value))}/>{o.label}</label>)}{!choices.length && <small>No types recorded yet.</small>}<button type="button" className="ghost" onClick={() => onChange([])}>Clear selection</button></fieldset></details></div>;
 }
-function Stat({ label, value, sub, accent }) {
-  return (
-    <article className={"stat " + (accent ? "accent" : "")}>
-      <p>{label}</p>
-      <strong>{value}</strong>
-      <small>{sub}</small>
-    </article>
-  );
+function Stat({label,value,sub,icon,tone,onClick}) {
+  const content=<><div className="stat-label"><p>{label}</p><span className={"stat-icon " + tone}><Icon name={icon}/></span></div><strong>{value}</strong><small>{sub}</small></>;
+  return onClick ? <button className="stat" onClick={onClick}>{content}</button> : <article className="stat">{content}</article>;
 }
 function Empty({ text }) {
   return (
     <div className="empty">
-      <span aria-hidden="true">◇</span>
+      <span aria-hidden="true"><Icon name="check" size={30}/></span>
       <p>{text}</p>
     </div>
   );
@@ -1339,7 +1287,8 @@ function AssetCards({ assets, onSelect, getChildren }) {
     <section className="asset-grid">
       {assets.map((a) => (
         <button className="asset-card" key={a.id} onClick={() => onSelect(a)}>
-          <p className="eyebrow">{a.category}{a.location ? " · " + a.location : ""}</p>
+          <div className="asset-card-top"><span className={"asset-symbol " + (a.template || "custom")}><Icon name={{smart_sensor:"sensor",appliance:"appliance",vehicle:"vehicle"}[a.template] || "asset"} size={24}/></span><span className="badge">{a.category}</span></div>
+          <p className="eyebrow">{a.location || "No location"}</p>
           <h2>{a.name}</h2>
           {a.tracked_metrics.length ? <>
             <strong>{fmt(a.metrics[a.tracked_metrics[0]])} <small>{a.tracked_metrics[0]}</small></strong>

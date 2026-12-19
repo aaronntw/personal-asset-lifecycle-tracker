@@ -1,8 +1,10 @@
 # Personal Asset Lifecycle Tracker
 
-Self-hosted React/Vite PWA + FastAPI + SQLAlchemy application for assets, physical components, maintenance and spare stock. Version **0.5.4**. PostgreSQL and SQLite use the same Alembic schema. Default timezone: `Asia/Kuala_Lumpur`; costs: MYR.
+Self-hosted React/Vite PWA + FastAPI + SQLAlchemy application for assets, physical components, maintenance and spare stock. Version **0.6.0**. PostgreSQL and SQLite use the same Alembic schema. Default timezone: `Asia/Kuala_Lumpur`; costs: MYR.
 
-Standalone devices and appliances can have their own care rules and histories. Choose a setup template, assign a room/location, and optionally record model/battery information or link Home Assistant entities. Components are optional replaceable parts. See [Smart home and device care](docs/SMART-HOME.md) and [v0.5.4 release notes](docs/RELEASE-0.5.4.md).
+The interface follows EV Efficiency Tracker: centered pages, horizontal navigation, summary cards and saved light/dark themes, with modern styling for desktop and mobile. Compact lists and optional photo grids keep larger collections manageable.
+
+Standalone devices and appliances can have their own care rules and histories. Choose a setup template, assign a room/location, and optionally record model/battery information or link Home Assistant entities. Components are optional replaceable parts. See [Smart home and device care](docs/SMART-HOME.md) and [v0.6.0 release notes](docs/RELEASE-0.6.0.md).
 
 Assets/Components use compact searchable lists, optional photo grids and full detail drawers. Type/category filters support multiple selections. Component notes support multiline text. Pictures use a private configurable S3/MinIO bucket; see [Picture setup and backups](docs/PICTURES.md).
 
