@@ -17,7 +17,26 @@ class Input(BaseModel):
     model_config = ConfigDict(extra='forbid', allow_inf_nan=False)
 
 
+class ArchiveInput(Input):
+    effective_at: str
+    close_installations: bool = False
+    _effective = field_validator('effective_at')(timestamp)
+
+
 class AssetInput(Input):
+    purchase_date: str | None = None
+    warranty_expiry: str | None = None
+    disposal_date: str | None = None
+    purchase_price: float | None = Field(default=None, ge=0)
+    disposal_proceeds: float | None = Field(default=None, ge=0)
+    disposal_method: str | None = Field(default=None, max_length=100)
+
+    @field_validator('purchase_date', 'warranty_expiry', 'disposal_date')
+    @classmethod
+    def calendar_date(cls, value):
+        from datetime import date
+        return date.fromisoformat(value).isoformat() if value is not None else None
+
     name: str = Field(min_length=1, max_length=200)
     category: str = Field(default='Equipment', max_length=80)
     offsets: dict[str, float] = Field(default_factory=dict)
@@ -98,12 +117,27 @@ class AssetRuleInput(RuleInput):
 
 
 class DatedMaintenanceInput(Input):
+    title: str = Field(default='', max_length=200)
+
+    @field_validator('title')
+    @classmethod
+    def clean_title(cls, value):
+        if not value.strip():
+            raise ValueError('Enter a title')
+        return value.strip()
+
     occurred_at: str | None = None
 
     @field_validator('occurred_at')
     @classmethod
     def performed_timestamp(cls, value):
         return timestamp(value) if value is not None else None
+
+
+class CareEdit(DatedMaintenanceInput):
+    title: str = Field(min_length=1, max_length=200)
+    note: str = Field(max_length=4000)
+    cost: float = Field(ge=0)
 
 
 class AssetMaintenanceInput(DatedMaintenanceInput):
@@ -155,7 +189,7 @@ class ReadingInput(Input):
 class MappingInput(Input):
     activity_type: str = Field(min_length=1, max_length=100)
     profile: Profile
-    asset_id: int
+    asset_id: int | None = None
 
 
 class Assignment(Input):

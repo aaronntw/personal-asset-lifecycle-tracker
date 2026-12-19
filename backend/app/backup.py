@@ -29,6 +29,13 @@ def restore(path):
                     for name in ('location','model','battery_type','ha_battery_entity','ha_availability_entity'):
                         value.setdefault(name,'')
                     value.setdefault('template','custom')
+                    value.setdefault('archive_periods', [])
+                    for name in ('purchase_date', 'warranty_expiry', 'purchase_price',
+                                 'disposal_date', 'disposal_method', 'disposal_proceeds'):
+                        value.setdefault(name, None)
+            if model.__tablename__ in ('maintenance', 'asset_maintenance'):
+                for value in values:
+                    value.setdefault('title', '')
             if model.__tablename__ == 'activities':
                 for value in values:
                     for name in ('duration_seconds', 'moving_seconds', 'elapsed_seconds'):

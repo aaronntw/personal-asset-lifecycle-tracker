@@ -1,4 +1,4 @@
-# v0.6.0 - A modern interface shared with EV Efficiency Tracker
+# v0.7.0 - A modern interface shared with EV Efficiency Tracker
 
 Released 20 December 2026.
 
@@ -16,19 +16,22 @@ Asset Tracker now follows the layout and interaction conventions of [EV Efficien
 
 ## Upgrade
 
-No database migration or new environment settings are required. Existing data, authentication, Garmin, Home Assistant and S3 storage configuration are preserved. Pull and redeploy the image:
+The interface itself requires no new environment settings or additional schema changes. This release incorporates the current main branch, preserving asset archival/restoration and ownership records, optional Garmin default mappings, and titled/editable care histories. Upgrading from v0.5.4 also applies the existing 0009-0011 migrations automatically for those features; back up your database before upgrading. Existing data, authentication, Garmin, Home Assistant and S3 storage configuration are preserved. Pull and redeploy the image:
 
 ```bash
 sudo midclt call -j app.pull_images asset-tracker '{"redeploy": true}'
 ```
 
-Reload the app and check the footer for v0.6.0. The image remains `ghcr.io/aaronntw/personal-asset-lifecycle-tracker:latest`.
+Reload the app and check the footer for v0.7.0. The image remains `ghcr.io/aaronntw/personal-asset-lifecycle-tracker:latest`.
 
 ## Validation
 
-- Frontend regression tests cover existing filtering, current sub-components, dated history isolation/order and theme preference fallback/persistence.
+- All 11 frontend regression tests pass, covering existing filtering, current sub-components, dated history isolation/order and theme preference fallback/persistence.
+- All 129 backend tests pass locally after merging current main.
 - Production Vite build.
 - Interactive checks with an isolated sample database at 1440px desktop and 390px mobile widths: both themes, saved preference after reload, lists/grids, multiple type selections, search, asset/component drawers, nested inspection/edit forms, dated component history and creating stock with an opening quantity. No horizontal document overflow was observed. No browser console errors/warnings were observed.
 - Release CI checks the backend on SQLite and PostgreSQL, builds the container, checks startup, then verifies the published image before promoting latest.
+
+The merged interface was additionally checked for asset status/ownership fields, optional Garmin mapping controls and titled/editable care histories.
 
 Browser checks used sample records and no real integration credentials. Live Garmin, Home Assistant and MinIO/S3 integrations were not retested for this interface release.
